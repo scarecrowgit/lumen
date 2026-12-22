@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "notes": { "command": "python3", "args": ["servers/notes.py"] }
+  }
+}

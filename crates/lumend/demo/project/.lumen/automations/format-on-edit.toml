@@ -1,0 +1,14 @@
+name = "Format on edit"
+enabled = true
+
+[when]
+event = "tool.after"
+tool = "edit"
+
+[if]
+paths = ["**/*.py"]
+
+[[do]]
+type = "shell"
+run = "./tidy.sh"
+timeout = 10

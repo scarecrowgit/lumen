@@ -1,0 +1,15 @@
+name = "Release notes"
+enabled = true
+
+[when]
+manual = true
+
+[[do]]
+type = "ask"
+message = "Write release notes now?"
+
+[[do]]
+type = "agent"
+prompt = "/release-notes"
+mode = "work-in-folder"
+on_permission = "skip"

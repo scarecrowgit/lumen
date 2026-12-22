@@ -1,0 +1,16 @@
+# Stops rm -rf outside this folder
+name = "Guard rm"
+enabled = true
+
+[when]
+event = "tool.before"
+tool = "bash"
+
+[if]
+contains = "rm -rf"
+
+[[do]]
+type = "shell"
+run = "./check-rm.sh"
+timeout = 5
+gate = true

@@ -1,0 +1,13 @@
+name = "my-extension"
+version = "0.2.0"
+description = "Deploys and database rules for lumen-app"
+
+[settings.address]
+title = "Staging address"
+help = "Where deploy sends the build"
+default = "https://staging.example.com"
+
+[settings.branch]
+title = "Branch"
+help = "Only this branch can be deployed"
+default = "main"

@@ -1,0 +1,672 @@
+//! Instructions, skills, automations, extensions and MCP servers, read from their files.
+//!
+//! [`load`] reads everything for one project. It is cheap enough to run on a timer: that is
+//! how an edit in another program shows up in the window.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use lumen_proto::{
+    AutoView, ExtPart, ExtView, LibItem, Place, Runnable,
+    automation::{Automation, When, glob_any},
+    paths,
+};
+
+use crate::settings::Settings;
+
+/// Rough but steady: four bytes a token for English, about right for code.
+pub fn tokens(text: &str) -> u32 {
+    text.len().div_ceil(4) as u32
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServerDef {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub network: bool,
+    pub from: PathBuf,
+    /// Runs only when the folder (or extension) it came from is trusted.
+    pub trusted: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Library {
+    pub items: Vec<LibItem>,
+    pub autos: Vec<AutoView>,
+    pub extensions: Vec<ExtView>,
+    pub servers: Vec<ServerDef>,
+    /// Files that were found but not loaded: (path, why).
+    pub skipped: Vec<(PathBuf, String)>,
+}
+
+/// Front matter: `key: value`, `key: [a, b]`, and `key:` followed by `- a` lines.
+pub fn front(text: &str) -> (BTreeMap<String, Vec<String>>, &str) {
+    let mut out = BTreeMap::new();
+    let Some(rest) = text.strip_prefix("---\n") else { return (out, text) };
+    let Some(end) = rest.find("\n---") else { return (out, text) };
+    let body = rest[end + 4..].trim_start_matches('\n');
+    let clean = |s: &str| s.trim().trim_matches(['"', '\'']).to_owned();
+    let mut last = String::new();
+    for l in rest[..end].lines() {
+        if let Some(v) = l.trim_start().strip_prefix("- ")
+            && !last.is_empty()
+        {
+            out.entry(last.clone()).or_insert_with(Vec::new).push(clean(v));
+        } else if let Some((k, v)) = l.split_once(':')
+            && !l.starts_with([' ', '\t'])
+        {
+            last = k.trim().to_owned();
+            let v = v.trim();
+            let list = match v.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                Some(v) => v.split(',').map(clean).filter(|s| !s.is_empty()).collect(),
+                None if v.is_empty() || v == "|" || v == ">" => vec![],
+                None => vec![clean(v)],
+            };
+            out.insert(last.clone(), list);
+        } else if l.starts_with([' ', '\t']) && !last.is_empty() {
+            // A folded value: `description: >` and indented lines.
+            let e = out.entry(last.clone()).or_insert_with(Vec::new);
+            match e.first_mut() {
+                Some(s) => {
+                    s.push(' ');
+                    s.push_str(l.trim());
+                }
+                None => e.push(clean(l)),
+            }
+        }
+    }
+    (out, body)
+}
+
+fn first_line(body: &str) -> String {
+    body.lines().map(|l| l.trim_start_matches(['#', '-', '*', ' '])).find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(140).collect()
+}
+
+/// Read a file of instructions. `fence` is the project for files that come from it: neither a
+/// link nor an `@` line there may bring in something from outside, such as a key.
+fn read_fenced(p: &Path, fence: Option<&Path>) -> std::io::Result<String> {
+    let real = fs::canonicalize(p)?;
+    let secret = |p: &Path| p.file_name().is_some_and(|n| crate::policy::is_secret(&n.to_string_lossy()));
+    let out = fence.is_some_and(|f| fs::canonicalize(f).map(|f| !real.starts_with(f)).unwrap_or(true));
+    if out || secret(&real) || secret(p) {
+        return Err(std::io::Error::other(if out { "It leads outside the project folder" } else { "It looks like a file with keys" }));
+    }
+    fs::read_to_string(real)
+}
+
+/// `@file` inside instructions is replaced by the file, a few levels deep.
+fn expand(text: &str, dir: &Path, depth: usize, fence: Option<&Path>) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        if let Some(name) = line.trim().strip_prefix('@')
+            && depth > 0
+            && !name.is_empty()
+            && !name.contains(char::is_whitespace)
+            && let p = if name.starts_with("~/") { paths::untilde(name) } else { dir.join(name) }
+            && let Ok(t) = read_fenced(&p, fence)
+        {
+            out += &expand(&t, p.parent().unwrap_or(dir), depth - 1, fence);
+            out.push('\n');
+        } else {
+            out += line;
+        }
+    }
+    out
+}
+
+fn sorted(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    v.sort();
+    v
+}
+
+fn with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    sorted(dir).into_iter().filter(|p| p.extension().is_some_and(|e| e == ext)).collect()
+}
+
+struct Loader<'a> {
+    set: &'a Settings,
+    used: &'a BTreeMap<String, u64>,
+    project: Option<PathBuf>,
+    lib: Library,
+}
+
+impl Loader<'_> {
+    /// Files from the project are fenced in, the user's own are not.
+    fn fence(&self, p: &Path) -> Option<PathBuf> {
+        self.project.clone().filter(|d| p.starts_with(d))
+    }
+
+    fn on(&self, key: &str) -> bool {
+        !self.set.off.contains(key)
+    }
+
+    fn instruction(&mut self, path: &Path, place: Place, prefix: &str, scope: Option<String>, enabled: bool) {
+        let key = path.display().to_string();
+        let mut it = LibItem {
+            place,
+            name: format!("{prefix}{}", path.file_name().unwrap_or_default().to_string_lossy()),
+            path: key.clone(),
+            on: enabled && self.on(&key),
+            last_used_ms: self.used.get(&key).copied().unwrap_or(0),
+            ..Default::default()
+        };
+        if !prefix.is_empty() {
+            it.name = it.name.trim_end_matches(".md").to_owned();
+        }
+        let fence = self.fence(path);
+        match read_fenced(path, fence.as_deref()) {
+            Ok(text) => {
+                let (f, body) = front(&text);
+                it.globs = f.get("paths").cloned().unwrap_or_default();
+                it.globs.extend(scope);
+                it.first = first_line(body);
+                it.full = expand(body, path.parent().unwrap(), 4, fence.as_deref());
+                it.tokens = tokens(&it.full);
+                it.active = it.on;
+                if it.globs.is_empty() && text.lines().count() > 200 {
+                    it.note = "Over 200 lines, sent with every request.".into();
+                }
+                it.body = Some(text);
+            }
+            Err(e) => {
+                it.note = "This file can't be read.".into();
+                it.error = e.to_string();
+            }
+        }
+        self.lib.items.push(it);
+    }
+
+    /// Both files in one folder: `AGENTS.md` wins and the other one is reported.
+    fn agents(&mut self, dir: &Path, place: Place, scope: Option<String>) {
+        let (a, c) = (dir.join("AGENTS.md"), dir.join("CLAUDE.md"));
+        if a.exists() {
+            self.instruction(&a, place, "", scope, true);
+            if c.exists() && fs::canonicalize(&c).ok() != fs::canonicalize(&a).ok() {
+                self.lib.skipped.push((c, "CLAUDE.md skipped, AGENTS.md is used here".into()));
+            }
+        } else if c.exists() {
+            self.instruction(&c, place, "", scope, true);
+        }
+    }
+
+    fn skills(&mut self, dir: &Path, place: Place, prefix: &str, enabled: bool) {
+        for d in sorted(dir) {
+            let path = d.join("SKILL.md");
+            if !path.exists() {
+                continue;
+            }
+            let key = path.display().to_string();
+            let name = format!("{prefix}{}", d.file_name().unwrap_or_default().to_string_lossy());
+            let mut it = LibItem {
+                place,
+                skill: true,
+                path: key.clone(),
+                on: enabled && self.on(&key),
+                last_used_ms: self.used.get(&key).copied().unwrap_or(0),
+                ..Default::default()
+            };
+            match read_fenced(&path, self.fence(&path).as_deref()) {
+                Ok(text) => {
+                    let (f, body) = front(&text);
+                    let one = |k: &str| f.get(k).and_then(|v| v.first()).cloned();
+                    it.name = match one("name") {
+                        Some(n) => format!("{prefix}{n}"),
+                        None => name,
+                    };
+                    it.first = one("description").unwrap_or_else(|| first_line(body));
+                    it.tokens = tokens(body);
+                    it.active = it.on;
+                    it.body = Some(text);
+                }
+                Err(e) => {
+                    it.name = name;
+                    it.note = "This file can't be read.".into();
+                    it.error = e.to_string();
+                }
+            }
+            // The first folder in the search order wins; the rest stay visible with a note.
+            if let Some(win) = self.lib.items.iter_mut().find(|x| x.skill && x.name == it.name) {
+                let whose = |p| if p == Place::Personal { "a personal skill" } else { "a project skill" };
+                win.note = format!("Same name as {}. This one is used.", whose(it.place));
+                it.active = false;
+                it.note = format!("Not used here. {} has this name.", if win.place == Place::Personal { "A personal skill" } else { "A project skill" });
+            }
+            self.lib.items.push(it);
+        }
+    }
+
+    fn automations(&mut self, dir: &Path, place: Place, trusted: bool) {
+        for path in with_ext(dir, "toml") {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let parsed = Automation::parse(&text);
+            let mut v = AutoView {
+                path: path.display().to_string(),
+                place,
+                enabled: parsed.as_ref().is_ok_and(|a| a.enabled),
+                trusted,
+                good: if parsed.is_ok() { text.clone() } else { String::new() },
+                text,
+                ..Default::default()
+            };
+            if let Ok(a) = &parsed {
+                v.missing_script = a
+                    .steps
+                    .iter()
+                    .filter_map(|s| script_of(&path, &s.run))
+                    .find(|p| !p.exists())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+            }
+            self.lib.autos.push(v);
+        }
+    }
+
+    fn servers(&mut self, file: &Path, prefix: &str, trusted: bool) {
+        let Ok(text) = fs::read_to_string(file) else { return };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            self.lib.skipped.push((file.to_owned(), "This file has an error in its JSON".into()));
+            return;
+        };
+        for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
+            let name = format!("{prefix}{name}");
+            if self.lib.servers.iter().any(|x| x.name == name) {
+                continue;
+            }
+            self.lib.servers.push(ServerDef {
+                name,
+                command: s["command"].as_str().unwrap_or("").to_owned(),
+                args: s["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
+                env: s["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect(),
+                network: s["network"].as_bool().unwrap_or(false),
+                from: file.to_owned(),
+                trusted,
+            });
+        }
+    }
+
+    fn extension(&mut self, dir: &Path, place: Place, folder_trusted: bool) {
+        let manifest = dir.join("extension.toml");
+        let Ok(text) = fs::read_to_string(&manifest) else { return };
+        let key = dir.display().to_string();
+        let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut v = ExtView { name: folder, path: key.clone(), place, ..Default::default() };
+        let doc = match text.parse::<toml_edit::DocumentMut>() {
+            Ok(d) => d,
+            Err(e) => {
+                let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1).unwrap_or(1);
+                v.about = "Lumen can't read its description yet.".into();
+                v.adds = "Unknown".into();
+                v.error = Some((line, e.message().lines().next().unwrap_or("").to_owned(), text));
+                self.lib.extensions.push(v);
+                return;
+            }
+        };
+        let s = |k: &str| doc.get(k).and_then(|i| i.as_str()).unwrap_or("").to_owned();
+        if !s("name").is_empty() {
+            v.name = s("name");
+        }
+        (v.about, v.version) = (s("description"), s("version"));
+        for (k, f) in doc.get("settings").and_then(|t| t.as_table_like()).into_iter().flat_map(|t| t.iter()) {
+            let g = |n: &str| f.get(n).and_then(|i| i.as_str()).unwrap_or("").to_owned();
+            let saved = self.set.values.get(&key).and_then(|m| m.get(k)).cloned();
+            v.fields.push((k.to_owned(), if g("title").is_empty() { k.to_owned() } else { g("title") }, g("help"), saved.unwrap_or(g("default"))));
+        }
+        let files = runnable_files(dir);
+        let approved = crate::trust::read(dir);
+        v.approved = files.is_empty() || approved.as_ref() == Some(&files);
+        if let (Some(old), false) = (&approved, v.approved) {
+            v.changed = crate::trust::changes(old, &files);
+        }
+        v.on = self.set.extensions.contains(&key) && v.approved;
+        // An extension inside a project comes with the project's files: it needs both.
+        let live = v.on && folder_trusted;
+        let part = |l: &Self, name: String, about: String, kind: &str, k: String| ExtPart { name, about, kind: kind.into(), on: v.on && l.on(&k), key: k };
+        let mut parts = vec![];
+        let from = (self.lib.items.len(), self.lib.autos.len(), self.lib.servers.len());
+        let prefix = format!("{}:", v.name);
+        for p in with_ext(&dir.join("rules"), "md") {
+            self.instruction(&p, Place::Extension, &prefix, None, v.on);
+        }
+        self.skills(&dir.join("skills"), Place::Extension, &prefix, v.on);
+        self.automations(&dir.join("automations"), Place::Extension, live);
+        self.servers(&dir.join("mcp.json"), &prefix, live);
+        for i in &self.lib.items[from.0..] {
+            parts.push(part(self, i.name.trim_start_matches(&prefix).into(), i.first.clone(), if i.skill { "Skill" } else { "Instruction" }, i.path.clone()));
+        }
+        for a in &self.lib.autos[from.1..] {
+            if let Ok(p) = Automation::parse(&a.text) {
+                parts.push(ExtPart { name: p.name.clone(), about: p.when_text(), kind: "Automation".into(), on: v.on && p.enabled, key: a.path.clone() });
+                for st in p.steps.iter().filter(|s| s.kind == "shell") {
+                    v.access.push((st.run.clone(), format!("Runs: {}", p.when_text().to_lowercase())));
+                }
+            }
+        }
+        for s in &self.lib.servers[from.2..] {
+            let short = s.name.trim_start_matches(&prefix).to_owned();
+            parts.push(part(self, short.clone(), "Tools for the agent".into(), "MCP server", format!("server:{}", s.name)));
+            v.access.push((format!("{} {}", s.command, s.args.join(" ")).trim().into(), format!("MCP server {short}{}", if s.network { ", with network" } else { "" })));
+        }
+        let count = |k: &str, one: &str, many: &str| match parts.iter().filter(|p| p.kind == k).count() {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        };
+        v.adds = [
+            count("Instruction", "instruction", "instructions"),
+            count("Skill", "skill", "skills"),
+            count("Automation", "automation", "automations"),
+            count("MCP server", "server", "servers"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        if v.adds.is_empty() {
+            v.adds = "Nothing yet".into();
+        }
+        v.parts = parts;
+        self.lib.extensions.push(v);
+    }
+}
+
+/// The script a step runs, when it is a file next to the automation (`./check.sh --flag`).
+pub fn script_of(automation: &Path, run: &str) -> Option<PathBuf> {
+    let first = run.split_whitespace().next()?.strip_prefix("./")?;
+    Some(automation.parent()?.join(first))
+}
+
+/// The text of a file for the trust record. Anything that is not clean text goes in as a hash
+/// of its bytes, so no change can look like no change.
+fn print_of(p: &Path) -> String {
+    match fs::read(p) {
+        Ok(b) => String::from_utf8(b).unwrap_or_else(|e| {
+            use sha2::Digest;
+            let b = e.into_bytes();
+            format!("binary, {} bytes, sha256 {:x}\n", b.len(), sha2::Sha256::digest(&b))
+        }),
+        Err(e) => format!("unreadable: {e}\n"),
+    }
+}
+
+/// Files of a folder that can run something, with their text. This is what trust is tied to.
+pub fn runnable_files(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, String>, depth: usize) {
+        for p in sorted(dir) {
+            if p.is_dir() {
+                if depth > 0 {
+                    walk(&p, base, out, depth - 1);
+                }
+            } else {
+                let rel = p.strip_prefix(base).unwrap_or(&p).display().to_string();
+                out.insert(rel, print_of(&p));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(&dir.join("automations"), dir, &mut out, 4);
+    for f in ["mcp.json", "extension.toml"] {
+        if let Ok(t) = fs::read_to_string(dir.join(f)) {
+            out.insert(f.into(), t);
+        }
+    }
+    // Code an extension ships (a server, helper scripts) can sit anywhere in its folder.
+    if dir.join("extension.toml").exists() {
+        walk(dir, dir, &mut out, 4);
+        out.retain(|k, _| !(k.ends_with(".md") && (k.starts_with("rules/") || k.starts_with("skills/"))));
+        let harmless = out.len() == 1;
+        if harmless {
+            out.clear();
+        }
+    }
+    out
+}
+
+/// The same for a whole project: `.lumen/` and `.mcp.json`.
+pub fn project_files(project: &Path) -> BTreeMap<String, String> {
+    let l = project.join(".lumen");
+    let mut out: BTreeMap<String, String> = runnable_files(&l).into_iter().map(|(k, v)| (format!(".lumen/{k}"), v)).collect();
+    for e in sorted(&l.join("extensions")) {
+        let name = e.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        out.extend(runnable_files(&e).into_iter().map(|(k, v)| (format!(".lumen/extensions/{name}/{k}"), v)));
+    }
+    if let Ok(t) = fs::read_to_string(project.join(".mcp.json")) {
+        out.insert(".mcp.json".into(), t);
+    }
+    // Code of the project's own MCP servers.
+    for f in [l.join("mcp.json"), project.join(".mcp.json")] {
+        let v: serde_json::Value = fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        for s in v["mcpServers"].as_object().into_iter().flat_map(|m| m.values()) {
+            for a in s["args"].as_array().into_iter().flatten().chain([&s["command"]]) {
+                named(f.parent().unwrap(), a.as_str().unwrap_or(""), project, &mut out);
+            }
+        }
+    }
+    // Scripts an automation runs from elsewhere in the project (`scripts/check.sh`).
+    for a in with_ext(&l.join("automations"), "toml") {
+        let Ok(p) = Automation::parse(&fs::read_to_string(&a).unwrap_or_default()) else { continue };
+        for w in p.steps.iter().filter(|s| s.kind == "shell").flat_map(|s| s.run.split_whitespace()) {
+            // `./x` as the first word is next to the automation, everywhere else in the project.
+            named(project, w, project, &mut out);
+            named(a.parent().unwrap(), w, project, &mut out);
+        }
+    }
+    out
+}
+
+/// Record a file that a command names, if there is one inside the project.
+fn named(dir: &Path, word: &str, project: &Path, out: &mut BTreeMap<String, String>) {
+    let word = word.trim_matches(['"', '\'']);
+    let p = dir.join(word);
+    if !word.is_empty()
+        && p.is_file()
+        && let (Ok(real), Ok(root)) = (fs::canonicalize(&p), fs::canonicalize(project))
+        && let Ok(rel) = real.strip_prefix(root)
+    {
+        out.insert(rel.display().to_string(), print_of(&real));
+    }
+}
+
+/// Folders below the root with instructions of their own.
+fn nested(dir: &Path, base: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>) {
+    for p in sorted(dir) {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if !p.is_dir() || p.is_symlink() || name.starts_with('.') || matches!(&*name, "node_modules" | "target" | "dist" | "vendor") {
+            continue;
+        }
+        if p.join("AGENTS.md").exists() || p.join("CLAUDE.md").exists() {
+            out.push((p.clone(), format!("{}/**", p.strip_prefix(base).unwrap_or(&p).display())));
+        }
+        if depth > 0 {
+            nested(&p, base, depth - 1, out);
+        }
+    }
+}
+
+pub fn load(project: Option<&Path>, trusted: bool, set: &Settings, used: &BTreeMap<String, u64>) -> Library {
+    let mut l = Loader { set, used, project: project.map(Path::to_owned), lib: Library::default() };
+    let (cfg, claude) = (paths::config(), paths::claude());
+    if cfg.join("AGENTS.md").exists() {
+        l.agents(&cfg, Place::Personal, None);
+    } else if claude.join("CLAUDE.md").exists() {
+        l.instruction(&claude.join("CLAUDE.md"), Place::Personal, "", None, true);
+    }
+    for d in [cfg.join("rules"), claude.join("rules")] {
+        for p in with_ext(&d, "md") {
+            l.instruction(&p, Place::Personal, "", None, true);
+        }
+    }
+    if let Some(p) = project {
+        l.agents(p, Place::Project, None);
+        for d in [p.join(".lumen/rules"), p.join(".claude/rules")] {
+            for f in with_ext(&d, "md") {
+                l.instruction(&f, Place::Project, "", None, true);
+            }
+        }
+        let mut deep = vec![];
+        nested(p, p, 3, &mut deep);
+        for (d, glob) in deep {
+            l.agents(&d, Place::Project, Some(glob));
+        }
+        for d in [p.join(".lumen/skills"), p.join(".claude/skills")] {
+            l.skills(&d, Place::Project, "", true);
+        }
+        l.automations(&p.join(".lumen/automations"), Place::Project, trusted);
+        l.servers(&p.join(".lumen/mcp.json"), "", trusted);
+        l.servers(&p.join(".mcp.json"), "", trusted);
+    }
+    for d in [cfg.join("skills"), claude.join("skills")] {
+        l.skills(&d, Place::Personal, "", true);
+    }
+    l.automations(&cfg.join("automations"), Place::Personal, true);
+    l.servers(&cfg.join("mcp.json"), "", true);
+    if let Some(p) = project {
+        for e in sorted(&p.join(".lumen/extensions")) {
+            l.extension(&e, Place::Project, trusted);
+        }
+    }
+    for e in sorted(&cfg.join("extensions")) {
+        l.extension(&e, Place::Personal, true);
+    }
+    let mut lib = l.lib;
+    if let Some(p) = project {
+        for i in lib.items.iter_mut().filter(|i| i.note.is_empty() && !i.globs.is_empty() && i.on) {
+            if !any_match(p, p, &i.globs, 6) {
+                i.note = "No files match this path.".into();
+            }
+        }
+    }
+    lib
+}
+
+fn any_match(dir: &Path, base: &Path, globs: &[String], depth: usize) -> bool {
+    sorted(dir).into_iter().any(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if p.is_dir() {
+            depth > 0 && !p.is_symlink() && !matches!(&*name, ".git" | "node_modules" | "target") && any_match(&p, base, globs, depth - 1)
+        } else {
+            glob_any(globs, &p.strip_prefix(base).unwrap_or(&p).display().to_string())
+        }
+    })
+}
+
+/// What can run from a project, for the trust window.
+pub fn runnables(project: &Path) -> Vec<Runnable> {
+    let mut out = vec![];
+    let rel = |p: &str| Path::new(p).strip_prefix(project).map(|p| p.display().to_string()).unwrap_or(p.into());
+    let mut l = Loader { set: &Settings::default(), used: &BTreeMap::new(), project: Some(project.to_owned()), lib: Library::default() };
+    l.automations(&project.join(".lumen/automations"), Place::Project, false);
+    l.servers(&project.join(".lumen/mcp.json"), "", false);
+    l.servers(&project.join(".mcp.json"), "", false);
+    for a in &l.lib.autos {
+        let r = |name: String, what: String| Runnable { group: "Automations".into(), name, what, path: a.path.clone() };
+        out.push(match Automation::parse(&a.text) {
+            Ok(p) => {
+                let what: Vec<String> = p
+                    .steps
+                    .iter()
+                    .map(|s| match s.kind.as_str() {
+                        "shell" => format!("{}{}", s.run, if s.network { "  (network)" } else { "" }),
+                        "agent" => format!("agent: {}", s.prompt),
+                        k => k.to_owned(),
+                    })
+                    .collect();
+                r(p.name, what.join(" · "))
+            }
+            Err(e) => r(rel(&a.path), format!("error on line {}", e.line)),
+        });
+    }
+    for s in &l.lib.servers {
+        out.push(Runnable {
+            group: "MCP servers".into(),
+            name: s.name.clone(),
+            what: format!("{} {}", s.command, s.args.join(" ")),
+            path: s.from.display().to_string(),
+        });
+    }
+    for e in sorted(&project.join(".lumen/extensions")).into_iter().filter(|e| e.join("extension.toml").exists()) {
+        l.extension(&e, Place::Project, false);
+        if let Some(v) = l.lib.extensions.last() {
+            out.push(Runnable { group: "Extensions".into(), name: v.name.clone(), what: v.adds.clone(), path: v.path.clone() });
+        }
+    }
+    out
+}
+
+/// Checks that ought to watch this chat but do not, with the reason.
+pub fn guards_off(lib: &Library) -> Vec<(String, String, String)> {
+    lib.autos
+        .iter()
+        // An extension that is simply off guards nothing and promises nothing.
+        .filter(|a| a.place != Place::Extension || a.trusted)
+        .filter_map(|a| {
+            let src = if a.good.is_empty() { &a.text } else { &a.good };
+            let (name, gate) = match Automation::parse(src) {
+                Ok(p) => (p.name.clone(), p.has_gate()),
+                // Broken from the start: nothing better to go by than the words in it.
+                Err(_) => {
+                    let name = src.lines().find_map(|l| l.strip_prefix("name = ")).unwrap_or("A check").trim_matches('"').to_owned();
+                    (name, src.contains("gate = true"))
+                }
+            };
+            if !gate {
+                return None;
+            }
+            let why = if a.good.is_empty() {
+                "Its file has an error."
+            } else if !a.trusted {
+                "This folder's files are not trusted yet."
+            } else if !a.enabled {
+                "It was turned off."
+            } else {
+                return None;
+            };
+            Some((name, a.path.clone(), why.into()))
+        })
+        .collect()
+}
+
+/// Automations that react to this event now.
+pub fn listening<'a>(lib: &'a Library, event: &str, tool: &str) -> Vec<(&'a AutoView, Automation)> {
+    lib.autos
+        .iter()
+        .filter(|a| a.trusted && a.enabled && !a.good.is_empty())
+        .filter_map(|a| Some((a, Automation::parse(&a.good).ok()?)))
+        .filter(|(_, p)| match &p.when {
+            When::Event { event: e, tool: t } => e == event && same_tool(t, tool),
+            _ => false,
+        })
+        .collect()
+}
+
+/// `edit` in an automation means both ways of changing a file.
+pub fn same_tool(wanted: &str, tool: &str) -> bool {
+    wanted.is_empty() || wanted == tool || wanted == "edit" && tool == "write"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn front_matter() {
+        let (f, b) = front("---\nname: x\npaths: [\"src/**\", b]\n---\n\nBody\n");
+        assert_eq!((f["name"][0].as_str(), f["paths"].len(), b), ("x", 2, "Body\n"));
+        let (f, _) = front("---\npaths:\n  - \"a/**\"\n  - b\ndescription: >\n  one\n  two\n---\nz");
+        assert_eq!(f["paths"], ["a/**", "b"]);
+        assert_eq!(f["description"], ["one two"]);
+        assert_eq!(front("no front").1, "no front");
+    }
+
+    #[test]
+    fn scripts_next_to_the_file() {
+        let p = Path::new("/a/.lumen/automations/g.toml");
+        assert_eq!(script_of(p, "./c.sh --x"), Some("/a/.lumen/automations/c.sh".into()));
+        assert_eq!(script_of(p, "cargo fmt"), None);
+    }
+}

@@ -1,0 +1,3 @@
+#!/bin/sh
+# The window through Relax, for tour.py: no cargo build needed.
+cd "$(dirname "$0")/../.." && PATH="$PWD/tests/relax:$PATH" exec relax run --allow-c --no-live --unattended --quiet lumen-app -- "$@"

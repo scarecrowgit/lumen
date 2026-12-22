@@ -1,0 +1,15 @@
+name = "Dependency audit"
+enabled = true
+
+[when]
+schedule = "0 3 * * *"
+
+[[do]]
+type = "agent"
+prompt = "Check for outdated or vulnerable packages"
+mode = "ask-first"
+on_permission = "wait"
+
+[[do]]
+type = "notify"
+message = "Audit finished"

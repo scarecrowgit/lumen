@@ -1,0 +1,15 @@
+name = "Check migrations"
+enabled = true
+
+[when]
+event = "tool.before"
+tool = "bash"
+
+[if]
+contains = "migrate"
+
+[[do]]
+type = "shell"
+run = "./check-migrations.sh"
+timeout = 10
+gate = true

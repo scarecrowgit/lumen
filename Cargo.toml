@@ -1,0 +1,65 @@
+# Lumen: a personal agent harness. See README.md for how it is put together.
+[workspace]
+resolver = "3"
+members = ["crates/lumen-proto", "crates/lumend", "crates/lumen-ui", "crates/lumen-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.97"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+new_without_default = "allow"
+
+[workspace.dependencies]
+lumen-proto = { path = "crates/lumen-proto" }
+lumen-ui = { path = "crates/lumen-ui" }
+lumend = { path = "crates/lumend" }
+# The same rev as ashd (github.com/scarecrowgit/ashd).
+gpui = { git = "https://github.com/zed-industries/zed", rev = "69239eb54067293f1b646a7dd7f83fc4f62af728", default-features = false, features = ["wayland"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "69239eb54067293f1b646a7dd7f83fc4f62af728", default-features = false, features = ["wayland"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = "1"
+toml_edit = "0.25"
+globset = "0.4"
+regex = "1"
+similar = "2"
+libc = "0.2"
+ureq = { version = "3", features = ["json"] }
+unicode-segmentation = "1"
+futures = "0.3"
+sha2 = "0.10"
+rust-embed = { version = "8", features = ["include-exclude"] }
+
+[patch.crates-io]
+async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+
+# Dependencies (gpui, wgpu, taffy, resvg …) optimised even in dev: a 180 Hz shell at
+# opt-level 0 drops frames, and dependency artifacts are built once in the shared
+# target dir anyway.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev.build-override]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = "line-tables-only"

@@ -1,0 +1,695 @@
+//! The window: what is open, and the state it got from `lumend`. It decides nothing by itself:
+//! a click sends a request, and the next frame shows what came of it.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use futures::{StreamExt, channel::mpsc};
+use gpui::{
+    Context, Entity, FocusHandle, Focusable, FollowMode, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, Styled, Subscription,
+    Window, actions, div, prelude::FluentBuilder, px,
+};
+use lumen_proto::{client, *};
+use lumen_ui::*;
+
+use crate::{automation::AutomationPage, first_run::FirstRun};
+
+actions!(lumen, [CommandMenu, NewChat, Quit, Dismiss, Next, Prev]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Chat,
+    Automations,
+    Automation,
+    Instructions,
+    Extensions,
+    Extension,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    None,
+    Context,
+    Changes,
+}
+
+/// At most one menu is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    None,
+    Mode,
+    Model,
+    Effort,
+    Turn,
+    New,
+    Folder,
+    Pick(&'static str),
+    AddStep(usize),
+}
+
+pub struct Shell {
+    tx: client::Sender,
+    pub s: Snapshot,
+    pub linked: bool,
+    pub page: Page,
+    pub panel: Panel,
+    pub menu: Menu,
+    /// Words of the daemon about something that did not work.
+    pub error: String,
+    pub focus: FocusHandle,
+
+    pub composer: Entity<Editor>,
+    pub picked: usize,
+    pub list: ListState,
+    /// (chat, number of rows) the list was built for.
+    pub listed: (String, usize),
+    pub folded: std::collections::HashMap<u64, bool>,
+    pub ticking: bool,
+    pub instead: Entity<Editor>,
+
+    pub turn: usize,
+    pub open_parts: [bool; 5],
+    pub not_loaded: bool,
+    pub wide: bool,
+    pub change: usize,
+
+    pub command: Option<Entity<Editor>>,
+    pub command_at: usize,
+    /// The system's folder window is open.
+    pub picking: bool,
+    pub trust_closed: Vec<String>,
+    /// A folder whose list the user asked to see again.
+    pub review: String,
+
+    pub filter: usize,
+    pub auto: Option<AutomationPage>,
+    pub check: Entity<Editor>,
+    pub open_file: String,
+    pub file: Entity<Editor>,
+    /// Text of the file when it was opened or saved.
+    pub file_base: String,
+    pub file_outside: bool,
+    pub more_skills: bool,
+
+    pub extension: String,
+    pub ext_fields: Vec<(String, Entity<Editor>)>,
+    pub naming: Option<(&'static str, Entity<Editor>)>,
+
+    pub tab: usize,
+    pub try_command: Entity<Editor>,
+    pub rule_texts: Vec<Entity<Editor>>,
+    pub rules: Vec<Rule>,
+    pub open_servers: Vec<String>,
+    pub endpoint: Entity<Editor>,
+    pub key: Entity<Editor>,
+
+    pub find_model: Entity<Editor>,
+    pub model_at: usize,
+    pub model_scroll: gpui::ScrollHandle,
+    pub show_hidden: bool,
+
+    /// Everything that is opening, closing or turning right now, by name.
+    glides: RefCell<HashMap<String, motion::Glide>>,
+    /// Something of it still moves: another frame is needed.
+    moving: Cell<bool>,
+    /// The menu of the last frame, and the one that is fading out.
+    menu_was: Menu,
+    menu_gone: Option<(Menu, Instant)>,
+    /// The menu this very press of the mouse has closed: its button must not open it again.
+    pressed_shut: Option<Menu>,
+    pub panel_last: Panel,
+    error_last: String,
+    /// Rows that came while the chat was open, and a row just folded or unfolded.
+    pub born: HashMap<usize, Instant>,
+    pub toggled: Option<(u64, Instant)>,
+    /// Left edges of the buttons that open menus.
+    pub spots: Rc<RefCell<HashMap<&'static str, f32>>>,
+
+    pub first: FirstRun,
+    pub subs: Vec<Subscription>,
+}
+
+impl Shell {
+    pub fn new(link: (client::Sender, client::Receiver), window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (tx, mut rx) = link;
+        let (out, mut frames) = mpsc::unbounded::<Option<Frame>>();
+        std::thread::spawn(move || {
+            while let Some(f) = rx.next() {
+                if out.unbounded_send(Some(f)).is_err() {
+                    return;
+                }
+            }
+            let _ = out.unbounded_send(None);
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(f) = frames.next().await {
+                if this.update(cx, |s: &mut Shell, cx| s.frame(f, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        use gpui::AppContext;
+        let composer = cx.new(|cx| Editor::message("Ask for a change, / for skills, @ for files", cx));
+        let line = |hint: &'static str, cx: &mut Context<Self>| cx.new(|cx| Editor::line(hint, cx));
+        let list = ListState::new(0, ListAlignment::Bottom, px(600.));
+        list.set_follow_mode(FollowMode::Tail);
+        window.focus(&composer.focus_handle(cx), cx);
+        let mut me = Shell {
+            tx,
+            s: Snapshot::default(),
+            linked: true,
+            page: Page::Chat,
+            panel: Panel::None,
+            menu: Menu::None,
+            error: String::new(),
+            focus: cx.focus_handle(),
+            composer: composer.clone(),
+            picked: 0,
+            list,
+            listed: Default::default(),
+            folded: Default::default(),
+            ticking: false,
+            instead: line("For example: only check that it compiles", cx),
+            turn: 0,
+            open_parts: [false; 5],
+            not_loaded: false,
+            wide: false,
+            change: 0,
+            command: None,
+            command_at: 0,
+            picking: false,
+            trust_closed: vec![],
+            review: String::new(),
+            filter: 0,
+            auto: None,
+            check: line("src/api.rs", cx),
+            open_file: String::new(),
+            file: cx.new(Editor::file),
+            file_base: String::new(),
+            file_outside: false,
+            more_skills: false,
+            extension: String::new(),
+            ext_fields: vec![],
+            naming: None,
+            tab: 0,
+            try_command: line("cargo test --lib", cx),
+            rule_texts: vec![],
+            rules: vec![],
+            open_servers: vec![],
+            endpoint: line("https://api.anthropic.com", cx),
+            key: cx.new(|cx| Editor::secret("Paste a key", cx)),
+            find_model: cx.new(|cx| {
+                let mut e = Editor::line("Find a model", cx);
+                e.menu = true;
+                e
+            }),
+            model_at: 0,
+            model_scroll: gpui::ScrollHandle::new(),
+            show_hidden: false,
+            glides: Default::default(),
+            moving: Default::default(),
+            menu_was: Menu::None,
+            menu_gone: None,
+            pressed_shut: None,
+            panel_last: Panel::None,
+            error_last: String::new(),
+            born: Default::default(),
+            toggled: None,
+            spots: Default::default(),
+            first: FirstRun::new(line("~/code/my-project", cx)),
+            subs: vec![],
+        };
+        me.endpoint.update(cx, |e, cx| e.set_text("https://api.anthropic.com", cx));
+        let subs = vec![
+            cx.subscribe_in(&composer, window, Self::on_composer),
+            cx.subscribe_in(&me.instead, window, |s: &mut Self, _, e: &EditorEvent, _, cx| {
+                if *e == EditorEvent::Submit {
+                    s.say_instead(cx);
+                }
+            }),
+            cx.subscribe_in(&me.file, window, |s: &mut Self, _, e: &EditorEvent, _, cx| match e {
+                EditorEvent::Save => s.save_file(cx),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&me.find_model, window, |s: &mut Self, _, e: &EditorEvent, w, cx| s.on_find_model(e, w, cx)),
+            cx.subscribe_in(&me.key, window, |s: &mut Self, _, e: &EditorEvent, _, cx| match e {
+                EditorEvent::Submit => s.test_connection(false, cx),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&me.endpoint, window, |s: &mut Self, _, e: &EditorEvent, _, cx| match e {
+                EditorEvent::Submit => s.test_connection(false, cx),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&me.first.folder.clone(), window, |s: &mut Self, f, e: &EditorEvent, _, cx| {
+                if *e == EditorEvent::Submit {
+                    let path = f.read(cx).text().to_owned();
+                    s.send(Request::OpenProject { path });
+                }
+            }),
+            cx.observe(&me.check, |_, _, cx| cx.notify()),
+            cx.observe(&me.try_command, |_, _, cx| cx.notify()),
+        ];
+        me.subs = subs;
+        me
+    }
+
+    pub fn send(&mut self, r: Request) {
+        self.error.clear();
+        if self.tx.send(&r).is_err() {
+            self.linked = false;
+        }
+    }
+
+    fn frame(&mut self, f: Option<Frame>, cx: &mut Context<Self>) {
+        match f {
+            None => {
+                self.linked = false;
+                self.reconnect(cx);
+            }
+            Some(Frame::Error { message }) => self.error = message,
+            Some(Frame::State { state }) => {
+                self.linked = true;
+                if state.session.as_ref().map(|s| &s.id) != self.s.session.as_ref().map(|s| &s.id) {
+                    (self.turn, self.change) = (0, 0);
+                    self.born.clear();
+                    select::clear();
+                }
+                let old = std::mem::replace(&mut self.s, *state);
+                self.sync_list(&old);
+                self.after_state(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `lumend` was restarted: find it again and go back to the open chat.
+    fn reconnect(&mut self, cx: &mut Context<Self>) {
+        let chat = self.s.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+        let (out, mut done) = mpsc::unbounded();
+        std::thread::spawn(move || {
+            for _ in 0..600 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if let Ok(c) = client::connect(&paths::socket()) {
+                    let _ = out.unbounded_send(c);
+                    return;
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let Some((tx, mut rx)) = done.next().await else { return };
+            let (out, mut frames) = mpsc::unbounded::<Option<Frame>>();
+            std::thread::spawn(move || {
+                while let Some(f) = rx.next() {
+                    let _ = out.unbounded_send(Some(f));
+                }
+                let _ = out.unbounded_send(None);
+            });
+            let _ = this.update(cx, |s: &mut Shell, _| {
+                s.tx = tx;
+                s.send(Request::OpenSession { session: chat });
+            });
+            while let Some(f) = frames.next().await {
+                if this.update(cx, |s: &mut Shell, cx| s.frame(f, cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn after_state(&mut self, cx: &mut Context<Self>) {
+        self.start_ticking(cx);
+        let c = &self.s.connection;
+        // Fields follow the daemon until the user types into them.
+        if self.first.endpoint_seen != c.endpoint && !c.endpoint.is_empty() {
+            self.first.endpoint_seen = c.endpoint.clone();
+            let e = c.endpoint.clone();
+            self.endpoint.update(cx, |f, cx| f.set_text(e, cx));
+        }
+        if let Some(i) = self.s.library.iter().find(|i| i.path == self.open_file) {
+            let disk = i.body.clone().unwrap_or_default();
+            if disk != self.file_base {
+                let mine = self.file.read(cx).text().to_owned();
+                if mine == self.file_base || mine == disk {
+                    self.file_base = disk.clone();
+                    self.file_outside = false;
+                    self.file.update(cx, |f, cx| f.reload(disk, cx));
+                } else {
+                    self.file_outside = true;
+                }
+            }
+        }
+        self.sync_automation(cx);
+        self.sync_rules(cx);
+        self.sync_hint(cx);
+    }
+
+    pub fn session(&self) -> Option<&SessionView> {
+        self.s.session.as_ref()
+    }
+    pub fn session_id(&self) -> String {
+        self.session().map(|s| s.id.clone()).unwrap_or_default()
+    }
+    /// `None` for a chat that has not started: then the request is about new chats.
+    pub fn some_session(&self) -> Option<String> {
+        Some(self.session_id()).filter(|s| !s.is_empty())
+    }
+    pub fn project(&self) -> Option<&Project> {
+        self.s.projects.iter().find(|p| p.path == self.s.project)
+    }
+    pub fn project_name(&self) -> String {
+        self.project().map(|p| p.name.clone()).unwrap_or_default()
+    }
+
+    pub fn go(&mut self, p: Page, cx: &mut Context<Self>) {
+        if self.page != p {
+            select::clear();
+        }
+        self.page = p;
+        self.menu = Menu::None;
+        if p == Page::Settings {
+            self.reset_models(cx);
+        }
+        self.error.clear();
+        self.naming = None;
+        cx.notify();
+    }
+    pub fn open_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(Request::OpenSession { session: id.to_owned() });
+        self.go(Page::Chat, cx);
+        window.focus(&self.composer.focus_handle(cx), cx);
+    }
+    /// A menu's button was clicked.
+    pub fn flip(&mut self, m: Menu, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.pressed_shut.take() == Some(m) {
+            return;
+        }
+        self.menu = if self.menu == m { Menu::None } else { m };
+        cx.notify();
+    }
+
+    /// Something in a menu was chosen.
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = Menu::None;
+        cx.notify();
+    }
+
+    // ── movement ─────────────────────────────────────────────────────────────
+
+    /// The value `key` has on its way to `to`. The first time it is there at once.
+    pub fn glide(&self, key: impl Into<String>, to: f32, ms: u64) -> f32 {
+        let now = Instant::now();
+        let mut all = self.glides.borrow_mut();
+        let g = all.entry(key.into()).or_insert_with(|| motion::Glide::at(to));
+        g.aim(to, ms, now);
+        let (v, moves) = g.value(now);
+        if moves {
+            self.moving.set(true);
+        }
+        v
+    }
+    pub fn turn_of(&self, key: impl std::fmt::Display, open: bool) -> f32 {
+        self.glide(format!("arrow-{key}"), if open { 1. } else { 0. }, 180)
+    }
+
+    const FADE: Duration = Duration::from_millis(140);
+
+    /// Open, or closed a moment ago and still fading.
+    pub fn shows(&self, m: Menu) -> bool {
+        self.menu == m || !motion::reduced() && self.menu_gone.is_some_and(|(g, at)| g == m && at.elapsed() < Self::FADE)
+    }
+
+    /// Every menu goes through here: it comes in from `y` pixels away, fades out, and closes when
+    /// the mouse is pressed anywhere else.
+    pub fn as_menu<E: InteractiveElement + Styled + IntoElement + 'static>(&self, m: Menu, y: f32, e: E, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.menu != m {
+            self.moving.set(true);
+            let gone = self.menu_gone.map(|(_, at)| at.elapsed().as_secs_f32() / Self::FADE.as_secs_f32()).unwrap_or(1.);
+            return e.opacity(1. - gone.min(1.)).into_any_element();
+        }
+        let e = e.on_mouse_down_out(cx.listener(move |s, _, _, cx| {
+            if s.menu == m {
+                (s.menu, s.pressed_shut) = (Menu::None, Some(m));
+                cx.notify();
+            }
+        }));
+        motion::enter(gpui::SharedString::from(format!("menu-{m:?}")), e, 0., y)
+    }
+
+    /// Remember where a button stands, for the menu above it.
+    pub fn spot(&self, name: &'static str) -> impl IntoElement {
+        let spots = self.spots.clone();
+        gpui::canvas(move |b, _, _| drop(spots.borrow_mut().insert(name, b.origin.x.into())), |_, _, _, _| ()).absolute().inset_0()
+    }
+
+    /// What closed since the last frame.
+    fn watch(&mut self) {
+        if self.menu != self.menu_was {
+            self.menu_gone = (self.menu_was != Menu::None).then(|| (self.menu_was, Instant::now()));
+            self.menu_was = self.menu;
+        }
+        if self.panel != Panel::None {
+            self.panel_last = self.panel;
+        }
+        if !self.error.is_empty() && self.linked {
+            self.error_last = self.error.clone();
+        }
+    }
+
+    fn copy(&mut self, _: &lumen_ui::editor::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = select::selected() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+        }
+    }
+
+    fn new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_chat(window, cx);
+    }
+    /// A chat belongs to a folder: without one, ask for it first.
+    pub fn start_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.s.project.is_empty() { self.pick_folder(window, cx) } else { self.open_chat("", window, cx) }
+    }
+
+    /// The system's own window for picking a folder. Where there is none, a path can be typed.
+    pub fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.picking, true) {
+            return;
+        }
+        self.error.clear();
+        cx.notify();
+        let answer = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |s: &mut Shell, window, cx| {
+                s.picking = false;
+                match answer {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(p) = paths.first() {
+                            s.open_folder(p.display().to_string(), window, cx);
+                        }
+                    }
+                    // Closed without a choice.
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        if !s.s.first_run && s.command.is_none() {
+                            s.toggle_command(&CommandMenu, window, cx);
+                        }
+                        s.error = "The system has no window for picking folders. Type the path instead, like ~/code/app.".into();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(Request::OpenProject { path: path.clone() });
+        if self.s.first_run {
+            self.first.folder.update(cx, |f, cx| f.set_text(paths::tilde(&path), cx));
+            return;
+        }
+        self.go(Page::Chat, cx);
+        window.focus(&self.composer.focus_handle(cx), cx);
+    }
+    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        self.escape(cx);
+    }
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
+        } else if !self.error.is_empty() {
+            self.error.clear();
+        } else if self.page == Page::Chat && self.panel != Panel::None {
+            self.panel = Panel::None;
+        } else if !self.open_file.is_empty() && self.page == Page::Instructions && self.file.read(cx).text() == self.file_base {
+            self.open_file.clear();
+        } else {
+            select::clear();
+        }
+        cx.notify();
+    }
+
+    /// Below 1000 px the sidebar is icons only, below 1200 px panels lie over the page.
+    pub fn narrow(window: &Window) -> bool {
+        window.viewport_size().width < px(1000.)
+    }
+    pub fn overlay(window: &Window) -> bool {
+        window.viewport_size().width < px(1200.)
+    }
+
+    fn error_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let text = if !self.linked {
+            "Lost the connection to the background process. Trying again…".to_owned()
+        } else {
+            self.error_last.clone()
+        };
+        let shown = self.glide("error", if self.linked && self.error.is_empty() { 0. } else { 1. }, 200);
+        if shown < 0.01 {
+            return None;
+        }
+        select::area("error");
+        Some(
+            div().absolute().bottom(px(8. + 12. * shown)).opacity(shown).left_0().right_0().flex().justify_center().child(
+                row()
+                    .occlude()
+                    .max_w(px(720.))
+                    .gap(px(14.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(line_3())
+                    .bg(surface_1())
+                    .body()
+                    .child(grow().child(select::text(text)))
+                    .when(self.linked, |d| {
+                        d.child(icon_button("error-close", "close", false).on_click(cx.listener(|s, _, _, cx| {
+                            s.error.clear();
+                            cx.notify();
+                        })))
+                    }),
+            ),
+        )
+    }
+}
+
+use gpui::StatefulInteractiveElement;
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        select::begin("page");
+        self.watch();
+        // What had the focus may be gone with a closed menu or page; without any, no key works.
+        cx.on_next_frame(window, |s, window, cx| {
+            if s.moving.take() {
+                cx.notify();
+            }
+            if !s.focus.contains_focused(window, cx) {
+                let to = if s.page == Page::Chat && !s.s.first_run { s.composer.focus_handle(cx) } else { s.focus.clone() };
+                window.focus(&to, cx);
+            }
+        });
+        let base = div()
+            .id("lumen")
+            .key_context("Lumen")
+            .track_focus(&self.focus)
+            .relative()
+            .flex()
+            .size_full()
+            .overflow_hidden()
+            .bg(surface_0())
+            .text_color(ink())
+            .font_family(SANS)
+            .body()
+            .on_action(cx.listener(Self::toggle_command))
+            .on_action(cx.listener(Self::new_chat))
+            .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::copy))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.pressed_shut = None))
+            .on_action(|_: &Next, w, cx| w.focus_next(cx))
+            .on_action(|_: &Prev, w, cx| w.focus_prev(cx));
+        if self.s.protocol == 0 {
+            return base.items_center().justify_center().child(motion::working("start", div().child("Starting…")));
+        }
+        if self.s.first_run {
+            return base.child(self.first_run(window, cx)).children(self.error_bar(cx)).child(select::Tracker);
+        }
+        select::area("dialog");
+        let trust = self.trust_dialog(cx).map(|d| motion::enter("trust-in", div().absolute().inset_0().child(d), 0., 0.));
+        let command = if trust.is_some() { None } else { self.command_menu(cx) }.map(|d| motion::enter("command-in", div().absolute().inset_0().child(d), 0., 0.));
+        select::area("page");
+        let behind = trust.is_some() || command.is_some();
+        let page = match self.page {
+            Page::Chat => self.chat(window, cx).into_any_element(),
+            Page::Automations => self.automations(cx).into_any_element(),
+            Page::Automation => self.automation_page(window, cx).into_any_element(),
+            Page::Instructions => self.instructions(window, cx).into_any_element(),
+            Page::Extensions => self.extensions(cx).into_any_element(),
+            Page::Extension => self.extension_page(cx).into_any_element(),
+            Page::Settings => self.settings(cx).into_any_element(),
+        };
+        // Another page, automation or extension comes in; the chat moves its own parts.
+        let place = match self.page {
+            Page::Automation => format!("page-{}", self.auto.as_ref().map(|a| a.path.as_str()).unwrap_or("")),
+            Page::Extension => format!("page-{}", self.extension),
+            p => format!("page-{p:?}"),
+        };
+        let page = motion::enter(gpui::SharedString::from(place), div().relative().flex().flex_1().min_w_0().h_full().child(select::Field("page")).child(page), 0., 8.);
+        let light = self.glide("behind", if behind { 0.28 } else { 1. }, 180);
+        base.child(
+            div()
+                .flex()
+                .size_full()
+                .when(light < 1., |d| d.opacity(light))
+                .child(self.sidebar(window, cx))
+                .child(page),
+        )
+        .when(behind, |d| {
+            d.child(div().id("behind").absolute().inset_0().occlude().on_click(cx.listener(|s, _, _, cx| {
+                s.command = None;
+                cx.notify();
+            })))
+        })
+        .children(trust)
+        .children(command)
+        .children(self.error_bar(cx))
+        .child(select::Tracker)
+    }
+}
+
+/// The page frame of lists and settings: 40 px margins, scrolls as a whole.
+pub fn page(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    col().id(id).flex_1().min_w_0().h_full().overflow_y_scroll().px(px(40.)).pt(px(40.)).pb(px(64.)).gap(px(28.))
+}
+
+/// The bar on top of panels and detail pages.
+pub fn bar() -> gpui::Div {
+    row().flex_none().h(px(56.)).px(px(20.)).gap(px(8.)).border_b_1().border_color(line_1())
+}
+
+pub fn bar_title(t: impl Into<gpui::SharedString>) -> gpui::Div {
+    div().text_size(px(15.)).font_weight(MEDIUM).strong().truncate().child(select::text(t))
+}
+
+/// Column heads and cells of the hairline tables. Widths are shares of the whole.
+pub fn head(cells: &[(&str, f32)]) -> gpui::Div {
+    row().pb(px(10.)).gap(px(16.)).children(cells.iter().map(|(t, w)| cell(*w).when(*t == "On", |d| d.flex().justify_end()).child(label(t))))
+}
+pub fn cell(share: f32) -> gpui::Div {
+    div().flex_basis(px(0.)).flex_grow(share).min_w_0()
+}
+pub fn line() -> gpui::Div {
+    div().flex().items_start().gap(px(16.)).py(px(13.)).border_t_1().border_color(line_1()).muted()
+}
+
+pub fn wrap_code(d: &[DiffLine]) -> Vec<CodeLine> {
+    d.iter().map(|l| CodeLine { sign: l.sign, n: l.n, text: l.text.replace('\t', "    ").into() }).collect()
+}

@@ -1,0 +1,17 @@
+//! The Lumen daemon: engine, tools, sandbox, permissions, automations, library.
+
+pub mod automations;
+pub mod context;
+pub mod core;
+pub mod demo;
+pub mod engine;
+pub mod files;
+pub mod library;
+pub mod mcp;
+pub mod policy;
+pub mod sandbox;
+pub mod server;
+pub mod settings;
+pub mod tools;
+pub mod trust;
+pub mod turn;
