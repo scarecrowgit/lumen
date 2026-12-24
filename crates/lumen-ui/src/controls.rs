@@ -68,6 +68,29 @@ pub fn icon_button(id: impl Into<ElementId>, name: &'static str, pressed: bool) 
         .when(!name.is_empty(), |d| d.child(icon(name, 18.).text_color(if pressed { ink_strong() } else { ink_muted() })))
 }
 
+/// The name of a button that has only an icon, next to the mouse.
+struct Tip(SharedString);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div().small().text_color(ink()).font_family(SANS).bg(surface_2()).border_1().border_color(line_2()).rounded(px(7.)).px(px(8.)).py(px(4.)).child(self.0.clone())
+    }
+}
+
+/// A small icon that shows up with the mouse over `group`, or with the keyboard on it.
+pub fn quiet_icon(id: impl Into<ElementId>, name: &'static str, tip: &'static str, group: SharedString) -> Stateful<Div> {
+    use gpui::AppContext;
+    icon_button(id, "", false)
+        .min_w(px(28.))
+        .h(px(28.))
+        .px(px(5.))
+        .opacity(0.)
+        .group_hover(group, |s| s.opacity(1.))
+        .focus_visible(|s| s.opacity(1.))
+        .child(icon(name, 16.).text_color(ink_muted()))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+}
+
 /// A word with a small arrow: opens a menu above or below it.
 pub fn menu_button(id: impl Into<ElementId>, text: impl Into<SharedString>, open: bool) -> Stateful<Div> {
     icon_button(id, "", open).child(text.into()).child(icon("down", 14.).text_color(ink_muted()))

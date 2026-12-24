@@ -18,15 +18,20 @@ impl Shell {
         cx.notify();
     }
 
-    /// The rule rows are text fields; rebuild them when the rules change elsewhere.
+    /// The rule rows are text fields, and every key in one is sent. What comes back is older than
+    /// what is in the field by then, so only rules changed elsewhere make the rows anew.
     pub fn sync_rules(&mut self, cx: &mut Context<Self>) {
-        if self.rules == self.s.rules && self.rule_texts.len() == self.rules.len() {
+        let now = (self.s.project.clone(), self.s.rules.clone());
+        if now == self.rules_seen {
             return;
         }
-        // A row being typed into differs from the daemon's until Enter: keep it.
-        if self.rules.len() == self.rule_texts.len() && self.rules.len() > self.s.rules.len() && self.rules.last().is_some_and(|r| r.matches.is_empty()) {
+        let same_folder = now.0 == self.rules_seen.0;
+        self.rules_seen = now;
+        if same_folder && let Some(n) = self.rules_sent.iter().position(|r| *r == self.s.rules) {
+            self.rules_sent.drain(..=n);
             return;
         }
+        self.rules_sent.clear();
         self.rules = self.s.rules.clone();
         self.make_rule_fields(cx);
     }
@@ -57,6 +62,10 @@ impl Shell {
 
     fn save_rules(&mut self) {
         let rules: Vec<Rule> = self.rules.iter().filter(|r| !r.matches.is_empty()).cloned().collect();
+        // No answer comes for what the daemon has already.
+        if self.rules_sent.last().unwrap_or(&self.rules_seen.1) != &rules {
+            self.rules_sent.push(rules.clone());
+        }
         self.send(Request::SetRules { rules });
     }
 
@@ -105,6 +114,9 @@ impl Shell {
         };
         let trouble = match &c.state {
             ConnState::Rejected => Some(("The key was not accepted", "The endpoint answered, but refused this key. Check that it belongs to this provider, or paste a new one.".to_owned())),
+            ConnState::Unreachable { detail } if detail.starts_with("it answered") => {
+                Some(("This address does not work as a model endpoint", format!("Check its path: for most providers it ends with /v1. ({detail})")))
+            }
             ConnState::Unreachable { detail } => {
                 Some(("No answer from this address", format!("Check the endpoint and your network. A local server usually needs http:// and a port, for example http://localhost:11434/v1. ({detail})")))
             }
@@ -204,7 +216,7 @@ impl Shell {
                     .gap(px(12.))
                     .child(div().strong().child("Try a command"))
                     .child(field(false).mono().child(self.try_command.clone()))
-                    .child(div().flex().items_baseline().gap(px(14.)).min_h(px(44.)).child(div().min_w(px(56.)).heading().child(verdict)).child(grow().muted().child(select::text(reason)))),
+                    .child(div().flex().items_baseline().gap(px(14.)).min_h(px(44.)).when(!verdict.is_empty(), |d| d.child(div().min_w(px(56.)).heading().child(verdict))).child(grow().muted().child(select::text(reason)))),
             );
         div().flex().flex_wrap().items_start().gap(px(48.)).child(left).child(right.min_w(px(420.)))
     }
@@ -240,6 +252,9 @@ impl Shell {
                 let open = self.open_servers.contains(&s.name);
                 let (n1, n2, key, on) = (s.name.clone(), s.name.clone(), format!("server:{}", s.name), s.on);
                 let stopped = s.state == "Stopped";
+                if s.state == "Unreadable" {
+                    return col().border_t_1().border_color(line_1()).py(px(18.)).gap(px(12.)).child(div().mono().strong().child(select::text(s.from.clone()))).child(output(s.error.clone()));
+                }
                 col()
                     .border_t_1()
                     .border_color(line_1())
@@ -311,11 +326,7 @@ impl Shell {
                     .items_center()
                     .child(cell(40.).child(div().mono().child(select::text(paths::tilde(&p.path)))).child(div().small().subtle().child("Opened without them")))
                     .child(cell(38.).child(what_runs(&p)))
-                    .child(cell(22.).flex().justify_end().child(small_button(("review", i), "Review", false).on_click(cx.listener(move |s, _, _, cx| {
-                        s.trust_closed.retain(|t| *t != path);
-                        s.review = path.clone();
-                        cx.notify();
-                    }))))
+                    .child(cell(22.).flex().justify_end().child(small_button(("review", i), "Review", false).on_click(cx.listener(move |s, _, _, cx| s.review(&path, cx)))))
             }))
     }
 }

@@ -15,14 +15,16 @@ class Lumen:
         self.home = self.base / "h"
         (self.base / "r").mkdir(mode=0o700)
         self.env = {**os.environ, "LUMEN_HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.base / "r"), "LUMEN_DEMO_PACE": "1", **env}
-        for k in ("WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        # Never the live desktop: with DISPLAY left, `notify-send` would start a bus of its own there.
+        for k in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LIVE_KEY"):
             self.env.pop(k, None)
+        self.demo = "REAL" not in env
         self.project = self.home / "code/lumen-app"
         self.start()
 
     def start(self):
         self.log = open(self.base / "log", "a")
-        self.p = subprocess.Popen([BIN, "--demo"], env=self.env, stdout=self.log, stderr=self.log, start_new_session=True)
+        self.p = subprocess.Popen([BIN, *(["--demo"] if self.demo else [])], env=self.env, stdout=self.log, stderr=self.log, start_new_session=True)
         self.connect()
 
     def connect(self):
@@ -41,7 +43,7 @@ class Lumen:
         self.state, self.errors = None, []
         self.cv = threading.Condition()
         threading.Thread(target=self.listen, args=(self.f,), daemon=True).start()
-        self.send("hello", protocol=2)
+        self.send("hello", protocol=3)
 
     def listen(self, f):
         try:
@@ -83,6 +85,14 @@ class Lumen:
 
     def items(self, kind):
         return [i for i in self.state["session"]["items"] if i["item"] == kind]
+
+    def told(self, words, t=5):
+        """An error comes in a frame of its own, before or after the state it belongs to."""
+        end = time.time() + t
+        with self.cv:
+            while not any(words in e for e in self.errors):
+                assert time.time() < end, (words, self.errors)
+                self.cv.wait(0.2)
 
     def ask(self, t=30):
         return self.until("a question", lambda s: next((i for i in s["session"]["items"] if i["item"] == "ask" and i["state"] == "pending"), None), t)
@@ -147,7 +157,7 @@ def fix(l):
     l.send("undo_turn", session=s["id"])
     l.until("undo", lambda s: [c["path"] for c in s["session"]["changes"]] == ["tests/test_session.py"])
     assert (l.project / "app/api.py").read_text() == before
-    assert (l.project / "tests/test_session.py").read_text() == "mine\n" and "Changed since" in l.errors[-1], l.errors
+    assert (l.project / "tests/test_session.py").read_text() == "mine\n"; l.told("Changed since")
 
 
 def deny_and_secrets(l):
@@ -370,7 +380,7 @@ def attacks(l):
     r = raw(l, bash("touch ~/planted"), ["agent", {"task": "x"}], new=True)
     assert "no agents" in r[1], r
     l.send("open_project", path=str(l.home)); time.sleep(0.3)
-    assert "holds Lumen's own files" in l.errors[-1], l.errors
+    l.told("holds Lumen's own files")
 
 
 def stop_early(l):
@@ -425,7 +435,112 @@ def models(l):
     assert not l.errors, l.errors
 
 
-SCENES = [models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def broken_servers(l):
+    """An `mcp.json` with an error is named, and does not take the other servers along."""
+    l.ready(); f = l.home / "config/mcp.json"; f.write_text("{broken")
+    b = l.until("the broken file shows", lambda s: next((x for x in s["servers"] if x["state"] == "Unreadable"), None), 6)
+    assert b["from"].endswith("config/mcp.json") and "line 1" in b["error"] and any(x["name"] == "notes" for x in l.state["servers"]), l.state["servers"]
+    f.write_text('{"mcpServers": {}}'); l.until("it is fixed", lambda s: all(x["state"] != "Unreadable" for x in s["servers"]))
+
+
+def endpoints(l):
+    """Addresses that do not work: said plainly, and the connection that worked goes on working. A network that comes late."""
+    import http.server
+    from gateway import Gateway
+    class Odd(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            b = b'{"data": []}' if "empty" in self.path else b"<html>"
+            self.send_response(401 if "refuse" in self.path else 200); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    odd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Odd); threading.Thread(target=odd.serve_forever, daemon=True).start()
+    u = f"http://127.0.0.1:{odd.server_port}"
+    l.ready(); good = l.state["connection"]["endpoint"]
+    for path, state, words in ("/empty", "unreachable", "no model"), ("/page", "unreachable", "not with a list"), ("/refuse", "rejected", ""):
+        l.send("connect", endpoint=u + path, key="k", use_env=False)
+        l.until(path, lambda s: s["connection"]["state"]["state"] == state and words in s["connection"]["state"].get("detail", ""))
+        assert l.state["connection"]["endpoint"] == good and l.state["connection"]["models"], l.state["connection"]
+    l.send("send", session=None, text="hello", now=False); assert "I'm a script" in l.idle()["items"][-1]["text"]
+    r = subprocess.run([str(Path(BIN).with_name("lumen")), "--demo", "run", "hello"], env=l.env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL); assert r.returncode == 0 and "I'm a script" in r.stdout, r
+    # Lumen starts before the network: a home that knows an address nobody answers at yet.
+    g = Gateway(); port = g.http.server_port; g.http.shutdown(); g.http.server_close()
+    b = l.base / "late"; (b / "h/config").mkdir(parents=True); (b / "r").mkdir(mode=0o700)
+    (b / "h/config/settings.toml").write_text(f'ready = true\nendpoint = "http://127.0.0.1:{port}/v1"\n')
+    p = subprocess.Popen([BIN], env={**l.env, "LUMEN_HOME": str(b / "h"), "XDG_RUNTIME_DIR": str(b / "r")}, stdout=l.log, stderr=l.log)
+    late = Lumen.__new__(Lumen); late.base, late.home = b, b / "h"; (b / "log").write_text(""); late.connect()
+    late.until("nobody answers", lambda s: s["connection"]["state"]["state"] == "unreachable")
+    Gateway(port); late.until("found by itself", lambda s: s["connection"]["state"]["state"] == "connected" and s["connection"]["models"], 20)
+    p.terminate(); p.wait(8)
+
+
+def turns(l, *texts, id=None):
+    for t in texts:
+        n = len(((l.state or {}).get("session") or {}).get("items", [])) if id else 0
+        l.send("send", session=id, text=t, now=False)
+        l.until("the end of " + t[:20], lambda s: s["session"]["id"] and len(s["session"]["items"]) > n + 1 and s["session"]["status"] == "idle", 30)
+        id = l.state["session"]["id"]
+    return id
+
+
+def said(l): return [i["text"] for i in l.items("user")]
+def row(l, n): return [i for i, x in enumerate(l.state["session"]["items"]) if x["item"] == "user"][n]
+
+
+def rewind(l):
+    """Back to an earlier message, with the files or without, back again, another text in its place, a branch from it."""
+    l.ready(); l.send("set_default_mode", mode="run-on-its-own"); l.until("the mode", lambda s: s["default_mode"] == "run-on-its-own")
+    api, test = l.project / "app/api.py", l.project / "tests/test_session.py"; was, was2 = api.read_text(), test.read_text()
+    id = turns(l, "hello one", "Sessions expire after an hour", "hello three"); s = l.state["session"]; n = len(s["items"]); now = api.read_text(); assert now != was
+    assert {t for _, t in s["edited"]} == {2} and [i["turn"] for i in l.items("user")] == [1, 2, 3], s["edited"]
+    # The files go back too, and the model is asked with the first message only.
+    l.send("rewind", session=id, item=row(l, 1), files=True, text=None); l.until("rewound", lambda s: s["session"]["rewound"] and s["session"]["status"] == "idle")
+    s = l.state["session"]; assert said(l) == ["hello one"] and api.read_text() == was and test.read_text() == was2 and not s["changes"], l.show()
+    assert s["rewound"] == "2 messages taken back, 2 files put back" and all(c["label"].startswith("Turn 1:") for c in s["context"]), (s["rewound"], [c["label"] for c in s["context"]])
+    # Undone after one more message: everything is as it was, and the chat goes on.
+    turns(l, "hello again", id=id); assert said(l) == ["hello one", "hello again"] and l.state["session"]["rewound"]
+    l.send("undo_rewind", session=id); l.until("undone", lambda s: len(s["session"]["items"]) == n and s["session"]["status"] == "idle"); assert api.read_text() == now and said(l)[1].startswith("Sessions") and not l.state["session"]["rewound"] and len(l.state["session"]["changes"]) == 2
+    turns(l, "hello four", id=id); assert said(l)[-1] == "hello four"
+    # A file someone else has changed stays, and is named. Undoing brings back only what was put back.
+    test.write_text("mine\n"); l.send("rewind", session=id, item=row(l, 1), files=True, text="hello instead")
+    l.until("sent again", lambda s: [i["text"] for i in s["session"]["items"] if i["item"] == "user"] == ["hello one", "hello instead"] and s["session"]["status"] == "idle" and s["session"]["items"][-1]["item"] == "text")
+    assert api.read_text() == was and test.read_text() == "mine\n" and "tests/test_session.py" in l.state["session"]["rewound"], l.state["session"]["rewound"]
+    # Two messages later there is no way back.
+    turns(l, "hello five", id=id); assert not l.state["session"]["rewound"]; l.send("undo_rewind", session=id); l.told("nothing to go back to")
+    # The very first message: an empty chat. The files stay when that is asked for.
+    turns(l, "Sessions expire after an hour", id=id); kept = api.read_text(); assert kept != was
+    l.send("rewind", session=id, item=0, files=False, text=None); l.until("empty", lambda s: not s["session"]["items"]); assert api.read_text() == kept and l.state["session"]["title"] == ""
+    turns(l, "hello anew", id=id); assert said(l) == ["hello anew"] and l.state["session"]["title"] == "hello anew"
+    # A branch from a message: a new chat with what came before it, the old one untouched.
+    turns(l, "hello next", id=id); l.send("branch", session=id, item=row(l, 1)); l.until("a branch", lambda s: s["session"]["id"] not in ("", id)); assert said(l) == ["hello anew"] and l.state["session"]["title"].endswith("branch")
+    turns(l, "hello branch", id=l.state["session"]["id"]); l.send("open_session", session=id); l.until("the first", lambda s: s["session"]["id"] == id); assert said(l) == ["hello anew", "hello next"]
+    # Not in the middle of a turn; the rewind can be undone after a restart too.
+    l.send("send", session=id, text="Run something slow", now=False); l.until("busy", lambda s: s["session"]["status"] == "working"); l.send("rewind", session=id, item=0, files=False, text=None); l.told("when the turn is over"); l.send("stop", session=id); l.idle()
+    n = len(l.state["session"]["items"]); l.send("rewind", session=id, item=row(l, 1), files=False, text=None); l.until("back", lambda s: len(s["session"]["items"]) < n and s["session"]["status"] == "idle"); time.sleep(0.3)
+    l.p.terminate(); l.p.wait(8); l.start(); l.until("again", lambda s: s["connection"]["state"]["state"] == "connected"); l.send("open_session", session=id); l.until("the chat", lambda s: s["session"] and s["session"]["id"] == id)
+    assert l.state["session"]["rewound"]; l.send("undo_rewind", session=id); l.until("undone", lambda s: len(s["session"]["items"]) == n)
+
+
+def memory(l):
+    """What the model gets after going back: nothing that was taken back, also before a summary, and only a short prompt."""
+    from gateway import Gateway, model
+    g = Gateway(list=lambda: [model("m/one", context_length=16000)]); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    got = lambda: "\n".join(f"{m['role']}: {m['content']}" for m in g.asked[-1]["messages"])
+    pad = " pad" * 250; id = turns(l, *[f"question {i}{pad}" for i in range(4)])
+    first = got(); assert "Lumen" not in first and "lumen" not in first.replace(str(l.base), ""), first[:1500]; assert len(g.asked[0]["messages"][0]["content"]) < 500, g.asked[0]["messages"][0]
+    assert not {"todo"} & {t["function"]["name"] for t in g.asked[-1]["tools"]}
+    l.send("rewind", session=id, item=row(l, 2), files=False, text="other two"); l.until("sent", lambda s: len(s["session"]["items"]) == 6 and s["session"]["status"] == "idle")
+    t = got(); assert all(x in t for x in ("question 0", "question 1", "other two")) and not any(x in t for x in ("question 2", "question 3")), t[-1500:]
+    # The same words twice: the right one of them.
+    turns(l, "same", "between", "same", id=id); l.send("rewind", session=id, item=row(l, 5), files=False, text="last"); l.until("sent", lambda s: s["session"]["items"][-2].get("text") == "last" and s["session"]["status"] == "idle"); t = got(); assert t.count("same") == 1 and "between" in t, t[-800:]
+    turns(l, *[f"more {i}{pad}" for i in range(6)], id=id); l.send("compact", session=id); l.until("compacted", lambda s: s["session"]["items"][-1]["item"] == "note" and not s["session"]["compacting"]); time.sleep(1.5); turns(l, "after it", id=id); assert "Summary" in got(), got()[:600]
+    # After the summary jcode can go back itself; into it, the text is told again.
+    n = row(l, -1); l.send("rewind", session=id, item=n, files=False, text="instead of it"); l.until("sent", lambda s: said(l)[-1] == "instead of it" and s["session"]["status"] == "idle"); t = got(); assert "Summary" in t and "after it" not in t and "more 5" in t
+    l.send("rewind", session=id, item=row(l, 1), files=False, text="early"); l.until("sent", lambda s: said(l) == ["question 0" + pad, "early"] and s["session"]["status"] == "idle" and len(s["session"]["items"]) == 4)
+    t = got(); assert "question 0" in t and t.rstrip().endswith("early") and not any(x in t for x in ("Summary", "question 1", "more 5", "instead")), t
+    turns(l, "and on", id=id); l.send("rewind", session=id, item=row(l, 2), files=False, text="on again"); l.until("sent", lambda s: said(l)[-1] == "on again" and s["session"]["status"] == "idle"); t = got(); assert "question 0" in t and "early" in t and "and on" not in t, t
+
+
+SCENES = [rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):
@@ -448,7 +563,7 @@ def play(scene):
         if l: l.close()
 
 
-if __name__ == "__main__":
+def main():
     from concurrent.futures import ThreadPoolExecutor
     only = sys.argv[2:]
     todo = [s for s in SCENES if not only or (s[0] if isinstance(s, tuple) else s).__name__ in only]
@@ -457,4 +572,8 @@ if __name__ == "__main__":
         for name, err, t in ex.map(play, todo):
             print(f"{'FAIL' if err else 'ok  '} {name}  {t:.1f}s" + (f"\n     {err}" if err else ""), flush=True)
             bad += bool(err)
-    sys.exit(bool(bad))
+    return bool(bad)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -64,7 +64,7 @@ cd tests && nix-shell ../shell.nix --run 'python3 tour.py ../target/debug /tmp/s
 
 Окно под Relax пока не запускается: он не компилирует `BackendOptions::default` из wgpu. Поэтому `tour.py` нужна обычная сборка (`target/debug` или `result/bin`). `tests/relax/` готова к тому времени, когда Relax это научится. `cpufeatures` закреплён на 0.3.1: сборочный скрипт 0.3.2 Relax не выполняет.
 
-`e2e.py` гоняет настоящий jcode без окна. `tour.py` снимает все экраны во вложенной безэкранной сессии. Живой рабочий стол не затрагивается.
+`live.py` проверяет то же на живой модели (`LIVE_ENDPOINT=… LIVE_KEY=… python3 tests/live.py result/bin/lumend`), тратит немного токенов. `e2e.py` гоняет настоящий jcode без окна. `tour.py` снимает все экраны во вложенной безэкранной сессии. Живой рабочий стол не затрагивается.
 
 `LUMEN_TRACE=1` пишет в журнал обмен с jcode, `LUMEN_PATIENCE_MS` меняет 95 секунд ожидания, `LUMEN_REDUCED_MOTION=1` убирает движение.
 

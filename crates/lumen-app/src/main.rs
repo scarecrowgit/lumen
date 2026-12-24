@@ -10,6 +10,7 @@ mod first_run;
 mod library;
 mod models;
 mod panels;
+mod said;
 mod settings;
 mod shell;
 mod sidebar;
@@ -56,6 +57,7 @@ fn main() {
             KeyBinding::new("ctrl-q", shell::Quit, None),
             KeyBinding::new("escape", shell::Dismiss, Some("Lumen")),
             KeyBinding::new("ctrl-c", lumen_ui::editor::Copy, Some("Lumen")),
+            KeyBinding::new("ctrl-s", lumen_ui::editor::Save, Some("Lumen")),
             KeyBinding::new("ctrl-insert", lumen_ui::editor::Copy, None),
             KeyBinding::new("tab", shell::Next, Some("Lumen")),
             KeyBinding::new("shift-tab", shell::Prev, Some("Lumen")),

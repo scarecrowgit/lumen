@@ -50,6 +50,13 @@ fn main() -> anyhow::Result<()> {
     std::thread::spawn(move || goodbye(&c, signals));
     let c = core.clone();
     std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(8));
+            c.retry();
+        }
+    });
+    let c = core.clone();
+    std::thread::spawn(move || {
         for n in 0u64.. {
             std::thread::sleep(Duration::from_secs(1));
             c.save();

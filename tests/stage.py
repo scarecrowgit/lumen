@@ -58,6 +58,11 @@ class Stage:
         self.env |= {"XDG_RUNTIME_DIR": str(self.base / "r"), "LUMEN_HOME": str(self.base / "h"), "LUMEN_DEMO_PACE": "1", "LUMEN_REDUCED_MOTION": "1", **env}
         self.project = self.base / "h/code/lumen-app"
         self.log = open(self.base / "log", "w")
+        try: self.open(bins, before, args)
+        except BaseException: self.close(); raise
+
+    def open(self, bins, before, args):
+        w, h = self.w, self.h
         (self.base / "sway").write_text(f"output HEADLESS-1 mode {w}x{h} position 0 0\noutput * bg #000000 solid_color\ndefault_border none\nseat * hide_cursor 1\n")
         self.sway = self.run(["sway", "-c", str(self.base / "sway")], WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_HEADLESS_OUTPUTS="1")
         sock = self.wait(lambda: next((p for p in (self.base / "r").glob("wayland-*") if not p.name.endswith(".lock")), None), "sway")

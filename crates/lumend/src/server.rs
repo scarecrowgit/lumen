@@ -80,7 +80,7 @@ fn client(core: Arc<Core>, s: UnixStream) {
             }
         };
         let (core, out, view) = (core.clone(), out.clone(), view.clone());
-        let slow = matches!(r, Request::Connect { .. } | Request::Compact { .. } | Request::Branch { .. } | Request::RestartServer { .. });
+        let slow = matches!(r, Request::Connect { .. } | Request::Compact { .. } | Request::Branch { .. } | Request::Rewind { .. } | Request::UndoRewind { .. } | Request::RestartServer { .. });
         let go = move || {
             if let Err(e) = handle(&core, &view, r) {
                 fail(&out, &format!("{e:#}"));
@@ -249,8 +249,10 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             Ok(())
         }
         Request::Compact { session } => turn::compact(core, &session),
-        Request::Branch { session } => {
-            let id = turn::branch(core, &session)?;
+        Request::Rewind { session, item, files, text } => turn::rewind(core, &session, item, files, text),
+        Request::UndoRewind { session } => turn::undo_rewind(core, &session),
+        Request::Branch { session, item } => {
+            let id = turn::branch(core, &session, item)?;
             view.lock().unwrap().chat = id;
             Ok(())
         }

@@ -11,14 +11,10 @@ use crate::{
     tools, trust,
 };
 
-const BASE: &str = "You are Lumen, a coding agent working in one project folder on the user's computer.
-
-- Use the tools to look before you answer. Paths are relative to the project folder.
-- Commands run in a sandbox: no network, and no access to the home folder or files with keys. If a command needs the network, call bash with network: true and a reason. Ask to run outside the sandbox only when there is no other way.
-- When a tool result says it is waiting for the user, end your turn. The answer arrives as a new message.
-- When a command is still running, carry on with other work or check it with the job tool.
-- If the user does not allow something, do not try to reach the same result another way.
-- Say what you changed and what you checked, briefly.";
+/// Only what the tools do not say themselves.
+const BASE: &str = "You are a coding agent. You work in the user's project folder, and paths are relative to it.
+Commands run in a sandbox without network. When one needs it, set network: true and say why.
+When a tool result says it waits for the user or is still running, end your turn: the answer comes as a new message.";
 
 fn text_of(i: &LibItem) -> String {
     i.full.clone()
@@ -81,7 +77,7 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
     let loaded = |p: &str| chat.and_then(|c| c.loaded.iter().find(|l| l.path == p));
     let now = always(lib);
 
-    let mut inst = vec![item("Lumen's own rules".into(), tokens(BASE), "Always", "")];
+    let mut inst = vec![item("Base prompt".into(), tokens(BASE), "Always", "")];
     let mut not = vec![];
     for i in lib.items.iter().filter(|i| !i.skill) {
         if let Some(t) = now.get(&i.path) {
@@ -148,7 +144,7 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
         let (mut mine, mut said, mut out) = ((0, 0), (0, 0), (0, 0));
         for i in &c.items {
             let (slot, text) = match i {
-                Item::User { text } => (&mut mine, text.as_str()),
+                Item::User { text, .. } => (&mut mine, text.as_str()),
                 Item::Text { text } => (&mut said, text.as_str()),
                 Item::Tool { verb, detail: Detail::Text { text }, .. } if verb != "Read" => (&mut out, text.as_str()),
                 _ => continue,
@@ -166,7 +162,7 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
     let part = |name: &str, sub: String, items: Vec<CtxItem>| CtxPart { name: name.into(), sub, tokens: items.iter().map(|i| i.tokens).sum(), items };
     let n_inst = inst.len() - 1;
     let mut parts = vec![
-        part("Instructions", if n_inst == 0 { "Only Lumen's own".into() } else { plural(n_inst, "file") }, inst),
+        part("Instructions", if n_inst == 0 { "Only the base prompt".into() } else { plural(n_inst, "file") }, inst),
         part("Skills", match (count, full) { (0, _) => "None".into(), (n, 0) => plural(n, "description"), (n, f) => format!("{}, {f} loaded in full", plural(n, "description")) }, sk),
         part("Tools", if from_mcp > 0 { format!("{} built-in, {from_mcp} from MCP", own.len() + 2) } else { format!("{} built-in", own.len() + 2) }, tl),
         part("Files", if files.is_empty() { "None yet".into() } else { plural(files.len(), "file") }, files),
@@ -253,6 +249,8 @@ pub fn view(st: &State, c: &Chat) -> SessionView {
         context,
         compacting: c.live.compacting,
         changes: changes(&c.project, &c.edits, c.turn),
+        edited: c.edits.iter().map(|e| (rel(&c.project, &e.path), e.turn)).collect(),
+        rewound: c.past.as_ref().map(|p| p.note.clone()).unwrap_or_default(),
         guards_off: guards(st, &c.project),
     }
 }

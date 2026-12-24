@@ -11,7 +11,7 @@ pub mod paths;
 
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -271,6 +271,12 @@ pub enum AskState {
 pub enum Item {
     User {
         text: String,
+        /// The turn it began: edits from this turn on came after it. 0: not known.
+        #[serde(default)]
+        turn: u32,
+        /// Unix milliseconds; 0: not known.
+        #[serde(default)]
+        at_ms: u64,
     },
     Text {
         text: String,
@@ -377,6 +383,10 @@ pub struct SessionView {
     pub context: Vec<CtxSnapshot>,
     pub compacting: bool,
     pub changes: Vec<FileChange>,
+    /// Edits the agent made: (path, turn).
+    pub edited: Vec<(String, u32)>,
+    /// What a rewind took back, in words, as long as it can be undone. Else empty.
+    pub rewound: String,
     /// Checks that should guard this chat but cannot: (name, path, why).
     pub guards_off: Vec<(String, String, String)>,
 }
@@ -546,7 +556,12 @@ pub enum Request {
     Answer { session: String, ask: u64, answer: Answer },
     SetMode { session: Option<String>, mode: Mode },
     Compact { session: String },
-    Branch { session: String },
+    /// A new chat with the same history: all of it, or what came before the row `item`.
+    Branch { session: String, #[serde(default)] item: Option<usize> },
+    /// Take back the message in the row `item` and everything after it; with `files`, the agent's
+    /// edits since then too. `text` is sent in its place.
+    Rewind { session: String, item: usize, files: bool, text: Option<String> },
+    UndoRewind { session: String },
     UndoFile { session: String, path: String },
     UndoTurn { session: String },
     /// Switch an instruction, skill, extension part or server on or off.

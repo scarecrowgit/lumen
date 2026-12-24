@@ -42,6 +42,8 @@ pub struct Library {
     pub servers: Vec<ServerDef>,
     /// Files that were found but not loaded: (path, why).
     pub skipped: Vec<(PathBuf, String)>,
+    /// `mcp.json` files with an error, and the error.
+    pub broken: Vec<(PathBuf, String)>,
 }
 
 /// Front matter: `key: value`, `key: [a, b]`, and `key:` followed by `- a` lines.
@@ -269,9 +271,13 @@ impl Loader<'_> {
 
     fn servers(&mut self, file: &Path, prefix: &str, trusted: bool) {
         let Ok(text) = fs::read_to_string(file) else { return };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-            self.lib.skipped.push((file.to_owned(), "This file has an error in its JSON".into()));
-            return;
+        let v = match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                self.lib.skipped.push((file.to_owned(), "This file has an error in its JSON".into()));
+                self.lib.broken.push((file.to_owned(), format!("Its servers are off until this is fixed: {e}")));
+                return;
+            }
         };
         for (name, s) in v["mcpServers"].as_object().into_iter().flatten() {
             let name = format!("{prefix}{name}");

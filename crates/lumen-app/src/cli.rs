@@ -67,7 +67,7 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
             if !ready {
                 continue;
             }
-            anyhow::ensure!(matches!(s.connection.state, ConnState::Connected { .. }), "no model is connected. Open the window once: lumen");
+            anyhow::ensure!(!s.connection.models.is_empty(), "no model is connected. Open the window once: lumen");
             tx.send(&Request::OpenSession { session: String::new() })?;
             tx.send(&Request::Send { session: None, text: text.clone(), now: false })?;
             sent = true;

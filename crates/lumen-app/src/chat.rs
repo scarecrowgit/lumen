@@ -16,9 +16,10 @@ struct Pick {
     group: &'static str,
 }
 
-const COMMANDS: [(&str, &str); 5] = [
+const COMMANDS: [(&str, &str); 6] = [
     ("/compact", "Shorten the chat, keep the originals"),
     ("/branch", "Start a new chat with this history"),
+    ("/rewind", "Take back your last message"),
     ("/context", "See what the model sees"),
     ("/changes", "See the files changed in this chat"),
     ("/new", "Start a new chat"),
@@ -35,6 +36,9 @@ impl Shell {
         let new = self.s.session.as_ref();
         let (id, items) = new.map(|s| (s.id.clone(), &s.items[..])).unwrap_or_default();
         let n = items.len();
+        let here = |chat: &str, row: usize| chat == id && matches!(items.get(row), Some(Item::User { .. }));
+        self.editing.take_if(|e| !here(&e.chat, e.row));
+        self.going_back.take_if(|(chat, row)| !here(chat, *row));
         if self.listed.0 != id || n < self.listed.1 {
             self.list.reset(n);
         } else {
@@ -93,6 +97,9 @@ impl Shell {
     // ── the field ────────────────────────────────────────────────────────────
 
     fn picks(&self, cx: &Context<Self>) -> Vec<Pick> {
+        if self.picks_shut {
+            return vec![];
+        }
         let text = self.composer.read(cx).text();
         if text.starts_with('/') && !text.contains(char::is_whitespace) {
             let skills = self.s.library.iter().filter(|i| i.skill && i.active).map(|i| Pick {
@@ -124,6 +131,7 @@ impl Shell {
     }
 
     pub fn on_composer(&mut self, _: &Entity<Editor>, e: &EditorEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.picks_shut &= *e != EditorEvent::Changed;
         let n = self.picks(cx).len();
         match e {
             EditorEvent::Changed => {
@@ -138,16 +146,18 @@ impl Shell {
             EditorEvent::Submit => self.submit(false, window, cx),
             EditorEvent::Cancel => {
                 if n > 0 {
-                    self.composer.update(cx, |c, cx| {
-                        c.menu = false;
-                        c.set_text("", cx)
-                    });
+                    // Only the menu goes: what was typed stays.
+                    self.picks_shut = true;
+                    self.composer.update(cx, |c, _| c.menu = false);
                 } else {
                     self.escape(cx);
                 }
             }
             _ => {}
         }
+        let groups: Vec<_> = self.picks(cx).iter().map(|p| p.group).collect();
+        // Files stand without a heading.
+        self.picks_scroll.scroll_to_item(if groups.first() == Some(&"") { self.picked } else { crate::dialogs::child_of(&groups, self.picked) });
         cx.notify();
     }
 
@@ -176,7 +186,13 @@ impl Shell {
         let session = self.session_id();
         match name {
             "/compact" if !session.is_empty() => self.send(Request::Compact { session }),
-            "/branch" if !session.is_empty() => self.send(Request::Branch { session }),
+            "/branch" if !session.is_empty() => self.send(Request::Branch { session, item: None }),
+            "/rewind" if !session.is_empty() => {
+                let last = self.session().and_then(|s| s.items.iter().rposition(|i| matches!(i, Item::User { .. })));
+                if let Some(n) = last {
+                    self.rewind(n, None, window, cx);
+                }
+            }
             "/context" => self.panel = Panel::Context,
             "/changes" => self.panel = Panel::Changes,
             "/new" => self.open_chat("", window, cx),
@@ -193,7 +209,7 @@ impl Shell {
             self.composer.update(cx, |c, cx| c.set_text("", cx));
             return self.own_command(&text, window, cx);
         }
-        if !matches!(self.s.connection.state, ConnState::Connected { .. }) {
+        if self.s.connection.models.is_empty() {
             self.error = "No model is connected. Open Settings and connect one.".into();
             return;
         }
@@ -225,11 +241,7 @@ impl Shell {
         let quiet = self.panel == Panel::Context;
         select::row_of("chat", n);
         let body: AnyElement = match item {
-            Item::User { text } => div()
-                .flex()
-                .justify_end()
-                .child(div().max_w(relative(0.78)).bg(surface_2()).rounded(px(14.)).px(px(16.)).py(px(11.)).body_lg().line_height(px(23.)).child(select::text(text).before("\n\n")))
-                .into_any_element(),
+            Item::User { text, at_ms, .. } => self.said(n, text, at_ms, cx),
             Item::Text { text } => markdown::view(&text).into_any_element(),
             Item::Note { text } => div().small().muted().child(select::text(text)).into_any_element(),
             Item::Automation { name, path, word, took_ms } => {
@@ -252,7 +264,7 @@ impl Shell {
                 .pb(px(8.))
                 .gap(px(2.))
                 .child(row().gap(px(8.)).strong().child("Blocked").child(grow().mono().truncate().child(select::text(target))))
-                .child(row().gap(px(4.)).small().muted().child(select::text(reason)).when(!by_name.is_empty(), |d| {
+                .child(div().flex().flex_wrap().gap_x(px(4.)).small().muted().child(div().max_w_full().child(select::text(reason))).when(!by_name.is_empty(), |d| {
                     d.child("Stopped by").child(link(("guard", n), by_name).text_color(ink()).on_click(cx.listener(move |s, _, _, cx| s.open_automation(&by_path, cx))))
                 }))
                 .into_any_element(),
@@ -568,6 +580,15 @@ impl Shell {
             any = true;
             above = above.child(row().px(px(4.)).gap(px(8.)).small().muted().child(label("Next")).child(grow().truncate().child(select::text(q.clone()))));
         }
+        if !s.rewound.is_empty() {
+            any = true;
+            let session = s.id.clone();
+            above = above.child(
+                row().px(px(4.)).gap(px(12.)).child(grow().small().muted().child(select::text(s.rewound.clone()))).when(!working && !asking, |d| {
+                    d.child(small_button("undo-rewind", "Undo", false).on_click(cx.listener(move |s, _, _, _| s.send(Request::UndoRewind { session: session.clone() }))))
+                }),
+            );
+        }
         if s.status == Status::Interrupted {
             any = true;
             above = above.child(row().px(px(4.)).gap(px(12.)).child(grow().child("This turn was interrupted.")).child(small_button("continue", "Continue", false).on_click(cx.listener(|s, _, _, _| {
@@ -608,8 +629,15 @@ impl Shell {
                             .when(draft, |d| d.child(small_button("now", "Send now", false).on_click(cx.listener(|s, _, w, cx| s.submit(true, w, cx)))))
                     })
                     .when(working || asking && !draft, |d| {
-                        d.child(button("stop", "", false).w(px(40.)).px(px(0.)).child(div().size(px(10.)).rounded(px(2.)).bg(ink_strong())).on_click(cx.listener(move |s, _, _, _| {
+                        d.child(button("stop", "", false).w(px(40.)).px(px(0.)).child(div().size(px(10.)).rounded(px(2.)).bg(ink_strong())).on_click(cx.listener(move |s, _, _, cx| {
+                            // What waited in the queue is not sent any more, and not lost either.
+                            let mut back = s.session().map(|c| c.queue.clone()).unwrap_or_default();
+                            if !back.is_empty() {
+                                back.extend(Some(s.composer.read(cx).text().to_owned()).filter(|t| !t.trim().is_empty()));
+                                s.composer.update(cx, |c, cx| c.set_text(back.join("\n\n"), cx));
+                            }
                             s.send(Request::Stop { session: id.clone() });
+                            cx.notify();
                         })))
                     })
                     .when(!working && !(asking && !draft), |d| d.child(idle_button)),
@@ -618,7 +646,7 @@ impl Shell {
 
         let mut group = "";
         let popup = if !picks.is_empty() {
-            let mut m = menu().id("picks").left_0().right_0().max_h(px(420.)).overflow_y_scroll();
+            let mut m = menu().id("picks").track_scroll(&self.picks_scroll).left_0().right_0().max_h(px(420.)).overflow_y_scroll();
             for (i, p) in picks.into_iter().enumerate() {
                 if p.group != group {
                     group = p.group;
@@ -676,7 +704,7 @@ impl Shell {
     }
 
     pub fn open_automation(&mut self, path: &str, cx: &mut Context<Self>) {
-        if path.is_empty() {
+        if path.is_empty() || self.keep_draft(path, cx) {
             return;
         }
         self.auto = Some(crate::automation::AutomationPage::open(path, cx));
@@ -684,11 +712,27 @@ impl Shell {
         self.sync_automation(cx);
     }
 
+    /// The open file has unsaved text and something else wants its place: show it instead.
+    pub fn keep_file(&mut self, instead: &str, cx: &mut Context<Self>) -> bool {
+        let dirty = !self.open_file.is_empty() && self.file.read(cx).text() != self.file_base;
+        if dirty {
+            self.go(Page::Instructions, cx);
+            if self.open_file != instead {
+                self.error = "Save or undo the changes in this file first.".into();
+            }
+        }
+        dirty
+    }
+
     pub fn open_library_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        let Some(i) = self.s.library.iter().find(|i| i.path == path) else {
+        if !self.s.library.iter().any(|i| i.path == path) {
             self.error = format!("Open {} in your editor: Lumen shows it, but does not edit it.", paths::tilde(path));
             return cx.notify();
-        };
+        }
+        if self.keep_file(path, cx) {
+            return;
+        }
+        let Some(i) = self.s.library.iter().find(|i| i.path == path) else { return };
         self.file_base = i.body.clone().unwrap_or_default();
         self.open_file = path.to_owned();
         self.file_outside = false;

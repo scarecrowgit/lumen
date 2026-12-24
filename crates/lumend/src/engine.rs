@@ -2,7 +2,7 @@
 //!
 //! Lumen runs its own copy: own home, own sockets, an empty working folder. So jcode finds no
 //! `AGENTS.md`, `.mcp.json` or `~/.claude.json` to act on; the real project path is never told
-//! to it. Built-in tools are off except `websearch` and `todo`; everything that touches the
+//! to it. Built-in tools are off except `websearch`; everything that touches the
 //! computer arrives here as a `tool_call` and is carried out by Lumen. If Lumen goes away in
 //! the middle of a call, jcode does not fall back to its own tool.
 
@@ -160,7 +160,7 @@ impl Engine {
         }
         // Tools answer within 100 seconds on their own, so jcode must not move them to the
         // background after its usual 3.
-        let mut config = "[tools]\nauto_background_timeout_ms = 0\n\n[features]\nmemory = false\nswarm = false\n\n[ambient]\nenabled = false\n".to_owned();
+        let mut config = "[tools]\nauto_background_timeout_ms = 0\n\n[features]\nmemory = false\nswarm = false\nmessage_timestamps = false\n\n[ambient]\nenabled = false\n".to_owned();
         if !provider.anthropic() {
             config += &provider.profile()?;
         }
@@ -305,10 +305,10 @@ impl Conn {
 
     /// Must follow every create and attach, before the first message.
     pub fn tools(&self, custom: &[Value]) -> Result<()> {
-        self.with_sid(json!({"req": "configure_tools", "tools": {"enabled": ["websearch", "todo"], "custom": custom}}))?;
+        self.with_sid(json!({"req": "configure_tools", "tools": {"enabled": ["websearch"], "custom": custom}}))?;
         // Trust, but check: a built-in shell or file tool here would go around the sandbox.
         let r = self.with_sid(json!({"req": "list_tools"}))?;
-        let known = |n: &str| ["websearch", "todo"].contains(&n) || custom.iter().any(|c| c["name"] == n);
+        let known = |n: &str| n == "websearch" || custom.iter().any(|c| c["name"] == n);
         if let Some(t) = r["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).find(|n| !known(n)) {
             bail!("jcode still offers its own tool {t}, so this chat was not started");
         }
@@ -354,6 +354,30 @@ impl Conn {
         let r = self.with_sid(json!({"req": "fork_session"}))?;
         Ok(r["session"]["session_id"].as_str().context("jcode gave no session")?.to_owned())
     }
+    /// The messages jcode counts, as (from the user?, text), and how many of the first ones may
+    /// be gone from the context, with only a summary in their place.
+    pub fn history(&self) -> Result<(usize, Vec<(bool, String)>)> {
+        let r = self.with_sid(json!({"req": "get_history"}))?;
+        let (mut summed, mut rows) = (0, vec![]);
+        for m in r["messages"].as_array().into_iter().flatten() {
+            let text = m["content"].as_str().unwrap_or("");
+            match m["role"].as_str() {
+                Some("system") => summed = summed.max(summed_up(text)),
+                Some(who @ ("user" | "assistant")) => rows.push((who == "user", text.to_owned())),
+                _ => {}
+            }
+        }
+        Ok((summed, rows))
+    }
+    /// Forget everything after the first `keep` messages of [`Conn::history`]. jcode does not look
+    /// at its own summary here: with `keep` inside the summed up part the model would get the
+    /// summary alone, without even the next message.
+    pub fn rewind(&self, keep: usize) -> Result<()> {
+        self.with_sid(json!({"req": "rewind", "message_index": keep})).map(drop)
+    }
+    pub fn same(&self, other: &Conn) -> bool {
+        Arc::ptr_eq(&self.w, &other.w)
+    }
     /// What jcode is about to send: (names of the tools, messages). Only between turns.
     pub fn context(&self) -> Result<Value> {
         Ok(self.with_sid(json!({"req": "runtime_command", "command": "context"}))?["data"].take())
@@ -361,6 +385,13 @@ impl Conn {
     pub fn close(&self) {
         let _ = self.w.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
+}
+
+/// "Earlier conversation compacted - showing all 6 compacted …", "… Showing 64 of 128 compacted …" → how many.
+fn summed_up(text: &str) -> usize {
+    let Some(t) = text.strip_prefix("Earlier conversation compacted - ") else { return 0 };
+    let after = |w: &str| t.split_once(w).and_then(|(_, r)| r.split(' ').next()?.parse().ok());
+    after("showing all ").or_else(|| after("Showing ")).unwrap_or(0)
 }
 
 const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
@@ -436,6 +467,15 @@ pub fn probe(endpoint: &str, key: &str) -> Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_summary_is_recognised() {
+        let e = "Earlier conversation compacted - ";
+        assert_eq!(summed_up(&format!("{e}showing all 6 compacted historical messages. Redraw may be slower.")), 6);
+        assert_eq!(summed_up(&format!("{e}64 older historical messages hidden. Showing 64 of 128 compacted messages.")), 64);
+        assert_eq!(summed_up(&format!("{e}240 historical messages hidden from the UI.")), 0);
+        assert_eq!(summed_up("Something else, showing all 6"), 0);
+    }
 
     #[test]
     fn copies_and_models_without_tools_are_left_out() {

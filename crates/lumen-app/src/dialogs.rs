@@ -26,23 +26,41 @@ struct Entry {
     go: Go,
 }
 
+/// Which child of the scrolling box is row `at`: a heading stands before each group.
+pub fn child_of<T: PartialEq>(groups: &[T], at: usize) -> usize {
+    if at == 0 { 0 } else { at + groups.iter().take(at + 1).enumerate().filter(|(i, g)| *i == 0 || groups[i - 1] != **g).count() }
+}
+
 fn dialog(id: &'static str, width: f32, top: f32, body: impl IntoElement) -> AnyElement {
     let body = motion::enter(id, col().relative().min_h_0().child(select::Field("dialog")).child(body), 0., 10.);
     div().absolute().inset_0().flex().justify_center().items_start().pt(px(top)).px(px(20.)).pb(px(40.)).child(col().occlude().w(px(width)).max_h_full().bg(surface_1()).border_1().border_color(line_2()).rounded(px(14.)).child(body)).into_any_element()
 }
 
 impl Shell {
-    pub fn trust_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = self.project()?.clone();
-        let review = self.review == p.path;
-        let wanted = match p.trust {
-            Trust::New => true,
-            Trust::Changed => !self.trust_closed.contains(&p.path),
-            _ => review,
-        };
-        if !wanted {
+    /// The folder to ask about: the one the user wants to see again, or the open one if it has
+    /// something new to run.
+    pub fn trust_wanted(&self) -> Option<&Project> {
+        if self.s.first_run {
             return None;
         }
+        self.s.projects.iter().find(|p| p.path == self.review && !p.runs.is_empty()).or_else(|| {
+            self.project().filter(|p| match p.trust {
+                Trust::New => true,
+                Trust::Changed => !self.trust_closed.contains(&p.path),
+                _ => false,
+            })
+        })
+    }
+
+    /// Show the list of a folder again.
+    pub fn review(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.trust_closed.retain(|t| t != path);
+        self.review = path.to_owned();
+        cx.notify();
+    }
+
+    pub fn trust_dialog(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.trust_wanted()?.clone();
         let changed = p.trust == Trust::Changed;
         let (yes, no) = (p.path.clone(), p.path.clone());
         let title = if changed { "This folder changed since you trusted it".to_owned() } else { format!("Trust {}?", p.name) };
@@ -82,6 +100,7 @@ impl Shell {
             680.,
             72.,
             col()
+                .track_focus(&self.dialog)
                 .min_h_0()
                 .child(col().flex_none().px(px(28.)).pt(px(28.)).pb(px(20.)).gap(px(8.)).child(div().title().child(select::text(title))).child(div().muted().child(select::text(about))))
                 .child(list)
@@ -116,7 +135,7 @@ impl Shell {
     }
 
     pub fn toggle_command(&mut self, _: &CommandMenu, window: &mut Window, cx: &mut Context<Self>) {
-        if self.command.take().is_some() || self.s.first_run {
+        if self.command.take().is_some() || self.s.first_run || self.trust_wanted().is_some() {
             return cx.notify();
         }
         let e = cx.new(|cx| {
@@ -134,12 +153,15 @@ impl Shell {
                 EditorEvent::Cancel => s.command = None,
                 _ => {}
             }
+            let groups: Vec<_> = s.entries(cx).iter().map(|e| e.group).collect();
+            s.command_scroll.scroll_to_item(child_of(&groups, s.command_at));
             cx.notify();
         });
         self.subs.push(sub);
         window.focus(&e.focus_handle(cx), cx);
         self.command = Some(e);
         self.command_at = 0;
+        self.command_scroll.scroll_to_item(0);
         cx.notify();
     }
 
@@ -223,7 +245,7 @@ impl Shell {
         let input = self.command.clone()?;
         let list = self.entries(cx);
         let none = list.is_empty();
-        let mut body = col().id("commands").flex_1().min_h_0().overflow_y_scroll().p(px(6.)).gap(px(1.));
+        let mut body = col().id("commands").track_scroll(&self.command_scroll).flex_1().min_h_0().overflow_y_scroll().p(px(6.)).gap(px(1.));
         let mut group = "";
         for (i, e) in list.into_iter().enumerate() {
             if e.group != group {

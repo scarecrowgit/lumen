@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::{
     automations,
     context,
-    core::{Chat, Core, rel},
+    core::{Chat, Core, Mark, Past, rel},
     engine::Conn,
     library::tokens,
     tools::{self, Caller},
@@ -77,7 +77,8 @@ pub fn send(core: &Arc<Core>, chat: &str, text: &str, now: bool) -> Result<()> {
                 core.chat(&chat, |c| c.items.push(not_sent(b)));
                 return;
             }
-            core.chat(&chat, |c| c.items.push(Item::User { text: text.clone() }));
+            // What the agent edited in this turn before it cannot be told apart: it counts from the next.
+            core.chat(&chat, |c| c.items.push(Item::User { text: text.clone(), turn: c.turn + 1, at_ms: now_ms() }));
             let _ = conn.interject(&text);
         });
         return Ok(());
@@ -90,8 +91,10 @@ pub fn send(core: &Arc<Core>, chat: &str, text: &str, now: bool) -> Result<()> {
     Ok(())
 }
 
+const NOT_SENT: &str = "This message was not sent";
+
 fn not_sent(b: automations::Stop) -> Item {
-    Item::Blocked { target: "This message was not sent".into(), reason: b.reason, by_name: b.name, by_path: b.path }
+    Item::Blocked { target: NOT_SENT.into(), reason: b.reason, by_name: b.name, by_path: b.path }
 }
 
 pub fn stops(core: &Core, chat: &str) -> u64 {
@@ -137,8 +140,11 @@ fn begin(core: &Arc<Core>, chat: &str, text: String, mine: bool) {
         }
         (c.live.busy, c.live.stopped) = (true, false);
         if mine {
-            c.items.push(Item::User { text: text.clone() });
             c.turn += 1;
+            c.items.push(Item::User { text: text.clone(), turn: c.turn, at_ms: now_ms() });
+            c.marks.push(Mark { turn: c.turn, files: c.files.len(), loaded: c.loaded.len(), sent: None });
+            // One message after a rewind it can still be undone, not later.
+            c.past.take_if(|p| c.turn > p.from);
             c.turn_label = format!("Turn {}: {}", c.turn, title_of(&text));
             if c.title.is_empty() {
                 c.title = title_of(&text);
@@ -178,7 +184,10 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
         automations::fire(core, &project, chat, "prompt.before", "", text, None);
     }
     let conn = connection(core, chat, &project)?;
-    let body = if mine { compose(core, chat, &project, text) } else { text.to_owned() };
+    let mut body = if mine { compose(core, chat, &project, text) } else { text.to_owned() };
+    if let Some(told) = core.chat(chat, |c| c.told.clone()) {
+        body.insert_str(0, &told);
+    }
     // Stopped while the check, a server or jcode was starting: nothing goes out.
     if self::stops(core, chat) != stops {
         return Ok(());
@@ -188,7 +197,10 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
     let news = core
         .chat(chat, |c| {
             let n = context::news(&c.sent, &now);
-            c.sent = now.clone();
+            let had = std::mem::replace(&mut c.sent, now.clone());
+            if let Some(m) = c.marks.last_mut().filter(|_| n.is_some()) {
+                m.sent.get_or_insert(had);
+            }
             n
         })
         .flatten();
@@ -197,7 +209,9 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
             st.used.insert(p.clone(), now_ms());
         }
     });
-    conn.send(&body, news.as_deref())
+    conn.send(&body, news.as_deref())?;
+    core.chat(chat, |c| c.told.clear());
+    Ok(())
 }
 
 /// Tell jcode the chat's model and effort: over `conn`, or the chat's own if it has one open.
@@ -365,6 +379,10 @@ fn listen(core: &Arc<Core>, who: &Caller, rx: mpsc::Receiver<Value>) {
     }
     // jcode went away. If this connection was still the chat's, its turn cannot finish.
     let broken = core.chat(chat, |c| {
+        // After a rewind it is not, and the next turn may already have begun.
+        if !c.live.conn.as_ref().is_some_and(|now| now.same(&who.conn)) {
+            return false;
+        }
         c.live.conn = None;
         let b = c.live.busy;
         c.live.busy = false;
@@ -513,6 +531,7 @@ pub fn compact(core: &Arc<Core>, chat: &str) -> Result<()> {
         c.live.compacting = false;
         // Rules and skills sent as messages are summed up now: send them again when needed.
         c.loaded.clear();
+        c.marks.iter_mut().for_each(|m| m.loaded = 0);
         c.items.push(Item::Note {
             text: match &r {
                 Ok(m) => format!("Compact: {}", if m.is_empty() { "done" } else { m }),
@@ -526,33 +545,356 @@ pub fn compact(core: &Arc<Core>, chat: &str) -> Result<()> {
     Ok(())
 }
 
-/// A new chat with the same history. Files stay as they are.
-pub fn branch(core: &Arc<Core>, chat: &str) -> Result<String> {
-    let project = core.chat(chat, |c| (!c.live.busy && !c.jcode.is_empty()).then(|| c.project.clone())).flatten().context("Branch when the turn is over")?;
-    let sid = connection(core, chat, &project)?.fork()?;
+// ── going back ───────────────────────────────────────────────────────────────
+
+/// Keep the chat still while its history changes: nothing else may start meanwhile.
+fn hold<R>(core: &Core, chat: &str, f: impl FnOnce(&mut Chat) -> Option<R>) -> Result<R> {
+    core.chat(chat, |c| {
+        if c.live.busy || c.live.compacting || !c.live.asks.is_empty() {
+            bail!("This works when the turn is over");
+        }
+        let r = f(c).context("There is nothing to go back to")?;
+        c.live.busy = true;
+        Ok(r)
+    })
+    .context("The chat is gone")?
+}
+
+fn release(c: &mut Chat) {
+    c.live.busy = false;
+    c.settle();
+}
+
+/// The end of the retold part of a message, see [`retell`].
+const TOLD: &str = "\n</conversation>\n\n";
+
+/// Where in jcode's history the message `said[at]` stands. `said` are the user's messages, `rows`
+/// also has messages Lumen sent, and may lack some that never went out. `None` when it is not
+/// there or could be one of several: then it must not be guessed.
+fn place(rows: &[(bool, String)], said: &[&str], at: usize) -> Option<usize> {
+    let same = |r: &(bool, String), t: &str| {
+        let sent = r.1.rsplit_once(TOLD).map_or(&r.1[..], |x| x.1).trim();
+        let skill = || t.strip_prefix('/').is_some_and(|s| sent.starts_with(&format!("Skill {}, ", s.split_whitespace().next().unwrap_or(""))));
+        r.0 && (sent == t || sent.strip_prefix(t).is_some_and(|x| x.starts_with("\n\n<file ")) || skill())
+    };
+    let (mut first, mut from) = (None, 0);
+    for (i, t) in said.iter().enumerate().take(at + 1) {
+        if let Some(j) = (from..rows.len()).find(|j| same(&rows[*j], t)) {
+            from = j + 1;
+            first = (i == at).then_some(j);
+        }
+    }
+    let (mut last, mut to) = (None, rows.len());
+    for (i, t) in said.iter().enumerate().skip(at).rev() {
+        if let Some(j) = (0..to).rev().find(|j| same(&rows[*j], t)) {
+            to = j;
+            last = (i == at).then_some(j);
+        }
+    }
+    first.filter(|_| first == last)
+}
+
+/// The conversation as text, for a jcode session that starts in the middle of it.
+fn retell(items: &[Item], window: u32) -> String {
+    let most = if window == 0 { 200_000 } else { (window as usize * 2).min(400_000) };
+    let (mut parts, mut n) = (vec![], 0);
+    for i in items.iter().rev() {
+        let t = match i {
+            Item::User { text, .. } => format!("User: {text}"),
+            Item::Text { text } => format!("Assistant: {text}"),
+            Item::Tool { verb, target, count, .. } => format!("[{}]", format!("{verb} {target} {count}").trim()),
+            _ => continue,
+        };
+        n += t.len();
+        if n > most {
+            parts.push("(The beginning is left out.)".into());
+            break;
+        }
+        parts.push(t);
+    }
+    parts.reverse();
+    format!("<conversation>\nThis was said before:\n\n{}{TOLD}", parts.join("\n\n"))
+}
+
+/// The chat before its row `n`, for jcode: (a session of its own, what a new session has to be
+/// told). The chat's own session stays as it is.
+fn before(core: &Arc<Core>, chat: &str, project: &str, n: usize) -> Result<(String, String)> {
+    let (items, sid, window) = core
+        .with(|st| {
+            let c = st.chats.get(chat)?;
+            Some((c.items.clone(), c.jcode.clone(), st.model(&c.model).map_or(0, |m| m.context)))
+        })
+        .context("The chat is gone")?;
+    if !items[..n].iter().any(|i| matches!(i, Item::User { .. } | Item::Text { .. })) {
+        return Ok(Default::default());
+    }
+    if !sid.is_empty() {
+        let conn = connection(core, chat, project)?;
+        let (summed, rows) = conn.history()?;
+        // Messages a check held back never went to the model.
+        let out = |i: usize| !matches!(items.get(i + 1), Some(Item::Blocked { target, .. }) if target == NOT_SENT);
+        let said: Vec<(usize, &str)> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, x)| match x {
+                Item::User { text, .. } if out(i) => Some((i, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        let texts: Vec<&str> = said.iter().map(|s| s.1).collect();
+        let Some(at) = said.iter().position(|s| s.0 >= n) else { return Ok((conn.fork()?, String::new())) };
+        if let Some(keep) = place(&rows, &texts, at).filter(|k| *k > 0 && *k >= summed) {
+            let sid = conn.fork()?;
+            let (copy, _events) = core.open_engine()?;
+            copy.attach(&sid)?;
+            copy.rewind(keep)?;
+            // Trust, but check: a message that was taken back must not come back.
+            let good = copy.history().is_ok_and(|(_, left)| left == rows[..keep]);
+            copy.close();
+            if good {
+                return Ok((sid, String::new()));
+            }
+        }
+    }
+    Ok((String::new(), retell(&items[..n], window)))
+}
+
+/// Drop the row `n`, which began the turn `from`, and everything after it. `fresh`: the model starts anew.
+fn trim(c: &mut Chat, n: usize, from: u32, fresh: bool) {
+    c.items.truncate(n);
+    c.turn = from.saturating_sub(1);
+    c.context.retain(|s| s.label.strip_prefix("Turn ").and_then(|l| l.split(':').next()?.parse::<u32>().ok()).is_none_or(|t| t < from));
+    c.turn_label = c.context.first().map(|s| s.label.clone()).unwrap_or_default();
+    if fresh {
+        (c.files, c.loaded, c.marks) = Default::default();
+    } else if let Some(i) = c.marks.iter().position(|m| m.turn >= from) {
+        let gone = c.marks.split_off(i);
+        c.files.truncate(gone[0].files);
+        c.loaded.truncate(gone[0].loaded);
+        if let Some(had) = gone.into_iter().find_map(|m| m.sent) {
+            c.sent = had;
+        }
+    } else {
+        // Not known what it had by then: rules and skills are sent again when needed.
+        c.loaded.clear();
+    }
+    if n == 0 {
+        c.title.clear();
+    }
+}
+
+/// The turn a message began. Without a number no edit counts as made after it.
+fn turn_of(c: &Chat, n: usize) -> Option<u32> {
+    match c.items.get(n)? {
+        Item::User { turn: 0, .. } => Some(c.turn + 1),
+        Item::User { turn, .. } => Some(*turn),
+        _ => None,
+    }
+}
+
+/// Take back the message in row `n` and all that followed. With `text` that is said instead.
+pub fn rewind(core: &Arc<Core>, chat: &str, n: usize, files: bool, text: Option<String>) -> Result<()> {
+    let (project, from, edits) = hold(core, chat, |c| Some((c.project.clone(), turn_of(c, n)?, c.edits.clone())))?;
+    let (sid, told) = before(core, chat, &project, n).inspect_err(|_| {
+        core.chat(chat, release);
+    })?;
+    let (put, left) = if files { crate::core::put_back(&project, &edits, None, from) } else { Default::default() };
+    let old = core.chat(chat, |c| {
+        let gone = c.items[n..].iter().filter(|i| matches!(i, Item::User { .. })).count();
+        let count = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        let mut note = format!("{} taken back", count(gone, "message"));
+        if !put.is_empty() {
+            note += &format!(", {} put back", count(put.len(), "file"));
+        }
+        if !left.is_empty() {
+            note += &format!(". {}", crate::core::left_alone(&left));
+        }
+        let was = Past {
+            note,
+            from,
+            put: put.clone(),
+            title: c.title.clone(),
+            items: c.items.clone(),
+            jcode: std::mem::replace(&mut c.jcode, sid.clone()),
+            told: std::mem::replace(&mut c.told, told),
+            turn: c.turn,
+            turn_label: c.turn_label.clone(),
+            edits: c.edits.clone(),
+            files: c.files.clone(),
+            loaded: c.loaded.clone(),
+            sent: c.sent.clone(),
+            marks: c.marks.clone(),
+            context: c.context.clone(),
+        };
+        c.past = Some(Box::new(was));
+        trim(c, n, from, sid.is_empty());
+        // Edits that stay belong to the turns that are left.
+        c.edits.retain(|e| e.turn < from || !put.iter().any(|p| p.path == e.path));
+        c.edits.iter_mut().for_each(|e| e.turn = e.turn.min(c.turn));
+        leave(c)
+    });
+    end(old);
+    core.refresh();
+    core.save();
+    if let Some(t) = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) {
+        begin(core, chat, t, true);
+    }
+    Ok(())
+}
+
+pub fn undo_rewind(core: &Arc<Core>, chat: &str) -> Result<()> {
+    let (project, past, edits) = hold(core, chat, |c| Some((c.project.clone(), c.past.take()?, c.edits.clone())))?;
+    // First without what came after the rewind, then as it was before it.
+    let (_, mut left) = crate::core::put_back(&project, &edits, None, past.from);
+    for p in &past.put {
+        if !crate::core::swap(&project, &p.path, p.now.as_deref(), Some(&p.was)) {
+            left.push(crate::core::rel(&project, &p.path));
+        }
+    }
+    let old = core.chat(chat, |c| {
+        let p = *past;
+        (c.title, c.items, c.jcode, c.told) = (p.title, p.items, p.jcode, p.told);
+        (c.turn, c.turn_label, c.edits, c.context) = (p.turn, p.turn_label, p.edits, p.context);
+        (c.files, c.loaded, c.sent, c.marks) = (p.files, p.loaded, p.sent, p.marks);
+        leave(c)
+    });
+    end(old);
+    core.refresh();
+    core.save();
+    left.sort();
+    left.dedup();
+    if !left.is_empty() {
+        bail!("{}", crate::core::left_alone(&left));
+    }
+    Ok(())
+}
+
+/// The chat goes on in another jcode session. What still ran for the old one ends, like with Stop.
+fn leave(c: &mut Chat) -> (Option<Conn>, Vec<Arc<crate::core::Job>>) {
+    c.live.stops += 1;
+    c.live.late.clear();
+    release(c);
+    (c.live.conn.take(), c.live.jobs.values().cloned().collect())
+}
+
+fn end(old: Option<(Option<Conn>, Vec<Arc<crate::core::Job>>)>) {
+    let Some((conn, jobs)) = old else { return };
+    jobs.iter().for_each(|j| tools::kill(j));
+    if let Some(c) = conn {
+        c.close();
+    }
+}
+
+/// A new chat with the same history, or with what came before the row `n`. Files stay as they are.
+pub fn branch(core: &Arc<Core>, chat: &str, n: Option<usize>) -> Result<String> {
+    let (project, from) = hold(core, chat, |c| {
+        let from = match n {
+            Some(n) => turn_of(c, n)?,
+            None => c.turn + 1,
+        };
+        (!c.items.is_empty()).then(|| (c.project.clone(), from))
+    })?;
+    let r = match n {
+        Some(n) => before(core, chat, &project, n),
+        // Rewound and not sent anything since: there is no session to copy yet.
+        None => match core.chat(chat, |c| (c.jcode.is_empty(), c.told.clone())) {
+            Some((true, told)) => Ok((String::new(), told)),
+            _ => connection(core, chat, &project).and_then(|c| c.fork()).map(|sid| (sid, String::new())),
+        },
+    };
+    core.chat(chat, release);
+    let (sid, told) = r?;
     let new = create(core, New { project, title: String::new(), mode: Mode::AskFirst, from_auto: false, on_permission: String::new() });
     core.with(|st| {
         let c = st.chats.get(chat)?;
-        let copy = Chat {
+        let mut copy = Chat {
             id: new.clone(),
             title: format!("{} · branch", c.title),
             project: c.project.clone(),
             mode: c.mode,
             model: c.model.clone(),
             effort: c.effort.clone(),
-            items: c.items.iter().filter(|i| !matches!(i, Item::Ask { state: AskState::Pending, .. })).cloned().collect(),
+            items: c.items.clone(),
             jcode: sid,
+            told,
             turn: c.turn,
             turn_label: c.turn_label.clone(),
             files: c.files.clone(),
             loaded: c.loaded.clone(),
             sent: c.sent.clone(),
+            marks: c.marks.clone(),
             context: c.context.clone(),
             updated_ms: now_ms(),
             ..Default::default()
         };
+        if let Some(n) = n {
+            let fresh = copy.jcode.is_empty();
+            trim(&mut copy, n, from, fresh);
+        }
+        copy.items.retain(|i| !matches!(i, Item::Ask { state: AskState::Pending, .. }));
+        copy.live.dirty = true;
         st.chats.insert(new.clone(), copy);
         Some(())
     });
+    core.save();
     Ok(new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(t: &[&str]) -> Vec<(bool, String)> {
+        // "> …" is the user's.
+        t.iter().map(|t| (t.starts_with("> "), t.trim_start_matches("> ").to_owned())).collect()
+    }
+
+    #[test]
+    fn a_message_is_found_in_the_history_or_not_at_all() {
+        let h = rows(&["> one", "a", "> Skill notes, from ~/x\nbody", "b", "> Result of the earlier call (ls):\none", "c", "> look @a.rs\n\n<file path=\"a.rs\">\nx\n</file>", "d", "> one", "e"]);
+        let said = ["one", "/notes for me", "look @a.rs", "one"];
+        assert_eq!([0, 1, 2, 3].map(|i| place(&h, &said, i)), [Some(0), Some(2), Some(6), Some(8)]);
+        // The same words twice, but only one of them went out: which one cannot be told.
+        assert_eq!(place(&rows(&["> ok", "a"]), &["ok", "ok"], 1), None);
+        assert_eq!(place(&h, &["one", "never sent"], 1), None);
+        // "one more" is another message than "one".
+        assert_eq!(place(&rows(&["> one more", "a", "> one", "b"]), &["one more", "one"], 1), Some(2));
+    }
+
+    #[test]
+    fn a_retold_beginning_is_not_part_of_the_message() {
+        let user = |t: &str| Item::User { text: t.into(), turn: 1, at_ms: 0 };
+        let t = retell(&[user("first"), Item::Text { text: "answer".into() }, Item::Note { text: "hidden".into() }], 0);
+        assert!(t.contains("User: first\n\nAssistant: answer") && !t.contains("hidden"), "{t}");
+        assert_eq!(place(&[(true, t + "next"), (false, "b".into())], &["first", "next"], 1), Some(0));
+        let long = retell(&[user(&"a".repeat(3000)), user("end")], 1000);
+        assert!(long.contains("left out") && long.contains("User: end") && !long.contains("aaa"), "{long}");
+    }
+
+    #[test]
+    fn a_trimmed_chat_knows_what_the_model_had() {
+        let used = |n: &str| crate::core::Used { name: n.into(), ..Default::default() };
+        let shot = |n: u32| CtxSnapshot { label: format!("Turn {n}: x"), ..Default::default() };
+        let mut c = Chat {
+            title: "T".into(),
+            items: (1..=3).flat_map(|turn| [Item::User { text: "q".into(), turn, at_ms: 0 }, Item::Text { text: "a".into() }]).collect(),
+            turn: 3,
+            context: vec![shot(3), shot(2), shot(1)],
+            files: vec![used("a"), used("b")],
+            loaded: vec![used("r")],
+            sent: [("p".to_owned(), "new".to_owned())].into(),
+            marks: vec![
+                Mark { turn: 1, ..Default::default() },
+                Mark { turn: 2, files: 1, loaded: 0, sent: None },
+                Mark { turn: 3, files: 2, loaded: 1, sent: Some([("p".to_owned(), "old".to_owned())].into()) },
+            ],
+            ..Default::default()
+        };
+        assert_eq!((turn_of(&c, 2), turn_of(&c, 3)), (Some(2), None));
+        trim(&mut c, 2, 2, false);
+        assert_eq!((c.items.len(), c.turn, c.turn_label.as_str(), c.context.len()), (2, 1, "Turn 1: x", 1));
+        assert_eq!((c.files.len(), c.loaded.len(), c.marks.len(), c.sent["p"].as_str()), (1, 0, 1, "old"));
+        trim(&mut c, 0, 1, true);
+        assert_eq!((c.title.as_str(), c.turn, c.files.len(), c.marks.len()), ("", 0, 0, 0));
+    }
 }

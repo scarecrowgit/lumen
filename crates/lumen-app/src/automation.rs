@@ -257,8 +257,28 @@ impl Shell {
         }
     }
 
-    fn save_automation(&mut self, cx: &mut Context<Self>) {
+    /// The open automation has unsaved text and something else wants its place: show it instead.
+    /// A new one nobody has touched yet may go.
+    pub fn keep_draft(&mut self, instead: &str, cx: &mut Context<Self>) -> bool {
+        let Some(a) = self.auto.as_ref().filter(|a| a.text.as_str() != if a.unsaved_new { FRESH } else { a.base.as_str() }) else { return false };
+        let other = a.path != instead;
+        self.go(Page::Automation, cx);
+        if other {
+            self.error = "Save or undo the changes in this automation first.".into();
+        }
+        true
+    }
+
+    fn undo_automation(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.auto.take() else { return };
+        if a.unsaved_new { self.go(Page::Automations, cx) } else { self.open_automation(&a.path, cx) }
+    }
+
+    pub fn save_automation(&mut self, cx: &mut Context<Self>) {
         let Some(a) = &mut self.auto else { return };
+        if a.text == a.base && !a.unsaved_new {
+            return;
+        }
         // A file with an error may be saved: the last good version stays in force.
         a.base = a.text.clone();
         let (path, text) = (a.path.clone(), a.text.clone());
@@ -267,6 +287,9 @@ impl Shell {
     }
 
     fn new_automation(&mut self, cx: &mut Context<Self>) {
+        if self.keep_draft("", cx) {
+            return;
+        }
         let dir = format!("{}/.lumen/automations", self.s.project);
         let path = (1..).map(|n| if n == 1 { format!("{dir}/new-automation.toml") } else { format!("{dir}/new-automation-{n}.toml") });
         let path = path.into_iter().find(|p| !self.s.automations.iter().any(|a| a.path == *p)).unwrap();
@@ -328,6 +351,7 @@ impl Shell {
         let none = rows.is_empty();
         let table = col().child(head(&[("Name", 36.), ("When", 24.), ("Last run", 28.), ("On", 12.)])).children(rows.into_iter().map(|(v, a)| {
             let (path, key, on) = (v.path.clone(), v.path.clone(), v.enabled);
+            let (trusted, place_of) = (v.trusted, v.place);
             let name = a.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| v.path.rsplit('/').next().unwrap_or("").to_owned());
             let place = match v.place {
                 Place::Personal => "Personal".to_owned(),
@@ -361,7 +385,15 @@ impl Shell {
                 .child(cell(28.).child(div().truncate().when(loud, |d| d.strong()).child(word)).children(last.map(|r| div().small().subtle().child(ago(r.at_ms)))))
                 .child(cell(12.).flex().justify_end().child(toggle(gpui::SharedString::from(format!("auto-on-{}", v.path)), on && v.trusted).on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
-                    s.send(Request::Toggle { key: key.clone(), on: !on });
+                    // It is off because its files are not trusted: that is what has to change.
+                    match place_of {
+                        _ if trusted => s.send(Request::Toggle { key: key.clone(), on: !on }),
+                        Place::Extension => {
+                            s.go(Page::Extensions, cx);
+                            s.error = "Turn on the extension first.".into();
+                        }
+                        _ => s.review(&s.s.project.clone(), cx),
+                    }
                 }))))
                 .on_click(cx.listener(move |s, _, _, cx| s.open_automation(&path, cx)))
         }));
@@ -449,6 +481,7 @@ impl Shell {
                     }))
                 }))
             })
+            .when(dirty, |d| d.child(link("undo-auto", if self.auto.as_ref().is_some_and(|a| a.unsaved_new) { "Discard" } else { "Undo changes" }).on_click(cx.listener(|s, _, _, cx| s.undo_automation(cx)))))
             .child(small_button("save-auto", if dirty { "Save" } else { "Saved" }, dirty && waiting.is_none()).when(!dirty, |d| d.opacity(0.4)).on_click(cx.listener(|s, _, _, cx| s.save_automation(cx))));
 
         let sentence = p.as_ref().map(|p| p.sentence()).unwrap_or_default();

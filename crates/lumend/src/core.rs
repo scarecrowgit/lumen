@@ -31,6 +31,46 @@ pub struct Edit {
     pub turn: u32,
 }
 
+/// A file put back: what is in it now (`None`: it is gone), and what was in it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Put {
+    pub path: PathBuf,
+    pub now: Option<String>,
+    pub was: String,
+}
+
+/// How much the model had been given when a turn began.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Mark {
+    pub turn: u32,
+    pub files: usize,
+    pub loaded: usize,
+    /// The instructions it had, if this turn told it of new ones.
+    pub sent: Option<BTreeMap<String, String>>,
+}
+
+/// A chat as it was before a rewind.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Past {
+    pub note: String,
+    /// The first turn that was taken back.
+    pub from: u32,
+    pub put: Vec<Put>,
+    pub title: String,
+    pub items: Vec<Item>,
+    pub jcode: String,
+    pub told: String,
+    pub turn: u32,
+    pub turn_label: String,
+    pub edits: Vec<Edit>,
+    pub files: Vec<Used>,
+    pub loaded: Vec<Used>,
+    pub sent: BTreeMap<String, String>,
+    pub marks: Vec<Mark>,
+    pub context: Vec<CtxSnapshot>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Used {
     pub name: String,
@@ -53,9 +93,13 @@ pub struct Chat {
     pub status: Status,
     pub queue: Vec<String>,
     pub jcode: String,
+    /// The conversation so far, for a new jcode session: goes out with the first message.
+    pub told: String,
     pub turn: u32,
     pub turn_label: String,
     pub edits: Vec<Edit>,
+    pub marks: Vec<Mark>,
+    pub past: Option<Box<Past>>,
     /// Files the model has seen: read by the agent or added with `@`.
     pub files: Vec<Used>,
     /// Rules with `paths` and skills already sent in full.
@@ -187,6 +231,62 @@ impl State {
     }
 }
 
+/// Undo the edits made from turn `from` on. A file that someone else has changed since stays as
+/// it is. → (what was put back, what was left alone)
+pub fn put_back(project: &str, edits: &[Edit], only: Option<&str>, from: u32) -> (Vec<Put>, Vec<String>) {
+    let (mut done, mut left) = (vec![], vec![]);
+    let mut files: Vec<&PathBuf> = edits.iter().filter(|e| e.turn >= from).map(|e| &e.path).collect();
+    files.sort();
+    files.dedup();
+    for f in files {
+        let name = rel(project, f);
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let mine = || edits.iter().filter(|e| e.path == *f && e.turn >= from);
+        let (Some(first), Some(last)) = (mine().next(), mine().last()) else { continue };
+        if swap(project, f, Some(&last.after), first.before.as_deref()) {
+            done.push(Put { path: f.clone(), now: first.before.clone(), was: last.after.clone() });
+        } else {
+            left.push(name);
+        }
+    }
+    (done, left)
+}
+
+/// Replace the text of a file, but only if it is still `old`. `None` stands for no file.
+pub fn swap(project: &str, file: &Path, old: Option<&str>, new: Option<&str>) -> bool {
+    let root = fs::canonicalize(project).ok().filter(|r| file.starts_with(r));
+    let Ok(place) = crate::files::Place::new(root.as_deref(), file) else { return false };
+    let same = match old {
+        Some(t) => place.text().is_ok_and(|now| now == t),
+        None => fs::symlink_metadata(file).is_err(),
+    };
+    same && match new {
+        Some(t) => place.write(t.as_bytes()).is_ok(),
+        None => place.remove().is_ok(),
+    }
+}
+
+pub fn left_alone(files: &[String]) -> String {
+    format!("Changed since, so not undone: {}", files.join(", "))
+}
+
+/// Chats from before messages knew their turn: every message began one, unless the numbers disagree.
+fn number_turns(c: &mut Chat) {
+    let mine = || c.items.iter().filter(|i| matches!(i, Item::User { .. }));
+    if mine().any(|i| matches!(i, Item::User { turn, .. } if *turn > 0)) || mine().count() != c.turn as usize {
+        return;
+    }
+    let mut n = 0;
+    for i in &mut c.items {
+        if let Item::User { turn, .. } = i {
+            n += 1;
+            *turn = n;
+        }
+    }
+}
+
 impl Core {
     pub fn new(scripted: Option<(String, String)>) -> Result<Arc<Core>> {
         for d in ["chats", "out", "trust"] {
@@ -219,6 +319,7 @@ impl Core {
                     _ => {}
                 }
             }
+            number_turns(&mut c);
             st.chats.insert(c.id.clone(), c);
         }
         st.conn = Connection {
@@ -364,10 +465,8 @@ impl Core {
 
     pub fn connect(&self, endpoint: &str, key: &str, use_env: bool) -> Result<()> {
         let endpoint = endpoint.trim().trim_end_matches('/').to_owned();
-        self.with(|st| {
-            st.conn.state = ConnState::Checking;
-            st.conn.endpoint = endpoint.clone();
-        });
+        // Until the new address has answered, chats go on with the old one.
+        self.with(|st| st.conn.state = ConnState::Checking);
         let env = self.st.lock().unwrap().conn.found_env.clone().filter(|_| use_env);
         let real = match (&env, key.is_empty()) {
             (Some(e), _) => std::env::var(e).unwrap_or_default(),
@@ -377,6 +476,7 @@ impl Core {
         let state = match engine::probe(&endpoint, &real) {
             engine::Probe::Rejected => ConnState::Rejected,
             engine::Probe::Unreachable(detail) => ConnState::Unreachable { detail },
+            engine::Probe::Ok(models) if models.is_empty() => ConnState::Unreachable { detail: "it answered, but offers no model that can use tools".into() },
             engine::Probe::Ok(models) => {
                 // Only a connection that works is kept.
                 if self.scripted.is_none() && env.is_none() && !key.is_empty() {
@@ -384,6 +484,7 @@ impl Core {
                 }
                 let n = models.len();
                 self.with(|st| {
+                    st.conn.endpoint = endpoint.clone();
                     st.conn.models = models;
                     st.mark();
                     let mut own = (std::mem::take(&mut st.conn.model), std::mem::take(&mut st.conn.effort));
@@ -415,6 +516,22 @@ impl Core {
         };
         self.with(|st| st.conn.state = state);
         Ok(())
+    }
+
+    /// The network came up after Lumen did: nobody should have to press "Test connection" for that.
+    pub fn retry(&self) {
+        let endpoint = {
+            let st = self.st.lock().unwrap();
+            if !matches!(st.conn.state, ConnState::Unreachable { .. }) || !st.conn.models.is_empty() || st.set.endpoint.is_empty() {
+                return;
+            }
+            st.set.endpoint.clone()
+        };
+        if matches!(engine::probe(&endpoint, &self.key()), engine::Probe::Ok(m) if !m.is_empty())
+            && let Err(e) = self.connect(&endpoint, "", false)
+        {
+            eprintln!("{e:#}");
+        }
     }
 
     /// A connection to jcode for one chat, starting jcode when needed.
@@ -606,36 +723,12 @@ impl Core {
 
     pub fn undo(&self, chat: &str, only: Option<&str>) -> Result<()> {
         let (edits, turn, project) = self.chat(chat, |c| (c.edits.clone(), c.turn, c.project.clone())).context("no such chat")?;
-        let mut skipped = vec![];
-        let mut done: Vec<(PathBuf, u32)> = vec![];
-        let mut files: Vec<&PathBuf> = edits.iter().map(|e| &e.path).collect();
-        files.sort();
-        files.dedup();
-        for f in files {
-            let rel = rel(&project, f);
-            let from = match only {
-                Some(o) if o != rel => continue,
-                Some(_) => 0,
-                None => turn,
-            };
-            let mine: Vec<&Edit> = edits.iter().filter(|e| e.path == *f && e.turn >= from).collect();
-            let (Some(first), Some(last)) = (mine.first(), mine.last()) else { continue };
-            let root = fs::canonicalize(&project).ok().filter(|r| f.starts_with(r));
-            let place = crate::files::Place::new(root.as_deref(), f)?;
-            if place.text().ok().as_deref() != Some(&last.after) {
-                skipped.push(rel);
-                continue;
-            }
-            match &first.before {
-                Some(t) => place.write(t.as_bytes())?,
-                None => place.remove()?,
-            }
-            done.push((f.clone(), from));
-        }
-        self.chat(chat, |c| c.edits.retain(|e| !done.iter().any(|(p, t)| e.path == *p && e.turn >= *t)));
+        let from = if only.is_some() { 0 } else { turn };
+        let (done, left) = put_back(&project, &edits, only, from);
+        self.chat(chat, |c| c.edits.retain(|e| e.turn < from || !done.iter().any(|p| p.path == e.path)));
         self.refresh();
-        if !skipped.is_empty() {
-            bail!("Changed since, so not undone: {}", skipped.join(", "));
+        if !left.is_empty() {
+            bail!("{}", left_alone(&left));
         }
         Ok(())
     }
@@ -720,6 +813,14 @@ impl Core {
                             .unwrap_or_default(),
                     }
                 })
+                // Servers that vanish without a word look like servers that were never there.
+                .chain(lib.into_iter().flat_map(|l| &l.broken).map(|(f, why)| ServerView {
+                    name: format!("broken:{}", f.display()),
+                    from: paths::tilde(f),
+                    state: "Unreadable".into(),
+                    error: why.clone(),
+                    ..Default::default()
+                }))
                 .collect(),
             files: known.map(|k| k.files.clone()).unwrap_or_default(),
         }

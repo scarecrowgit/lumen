@@ -233,10 +233,11 @@ impl Shell {
                 bar()
                     .child(bar_title("Changes"))
                     .child(grow().num().subtle().child(sum))
-                    .child(icon_button("wide", "wide", wide).on_click(cx.listener(|s, _, _, cx| {
+                    // Over the page there is no other width.
+                    .children((!Self::overlay(window)).then(|| icon_button("wide", "wide", wide).on_click(cx.listener(|s, _, _, cx| {
                         s.wide = !s.wide;
                         cx.notify();
-                    })))
+                    }))))
                     .child(icon_button("close-changes", "close", false).on_click(cx.listener(|s, _, _, cx| {
                         s.panel = Panel::None;
                         cx.notify();

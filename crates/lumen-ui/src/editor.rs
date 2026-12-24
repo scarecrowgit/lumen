@@ -563,7 +563,8 @@ impl Element for Text {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), ready: &mut Ready, window: &mut Window, cx: &mut App) {
         let lh = window.line_height();
         let lines = std::mem::take(&mut ready.lines);
-        let (focus, caret, boxes, shift) = self.editor.update(cx, |e, cx| {
+        let (focus, caret, boxes, shift, moved) = self.editor.update(cx, |e, _| {
+            let mut moved = false;
             e.shown = lines;
             e.bounds = bounds;
             e.line_height = lh;
@@ -587,7 +588,7 @@ impl Element for Text {
                 if view > px(0.) && (top < px(0.) || bottom > view) {
                     o.y -= if top < px(0.) { top } else { bottom - view };
                     e.scroll.set_offset(o);
-                    cx.notify();
+                    moved = true;
                 }
             }
             // One box for each row of the selection.
@@ -603,8 +604,13 @@ impl Element for Text {
                     y += lh;
                 }
             }
-            (e.focus.clone(), caret, boxes, e.shift)
+            (e.focus.clone(), caret, boxes, e.shift, moved)
         });
+        if moved {
+            // `notify` while the window draws is lost: ask for the frame with the caret in it after this one.
+            let editor = self.editor.clone();
+            window.on_next_frame(move |_, cx| editor.update(cx, |_, cx| cx.notify()));
+        }
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
         let o = bounds.origin - point(shift, px(0.));
         let focused = focus.is_focused(window);

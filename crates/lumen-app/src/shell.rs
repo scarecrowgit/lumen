@@ -65,12 +65,20 @@ pub struct Shell {
 
     pub composer: Entity<Editor>,
     pub picked: usize,
+    /// Escape closed the `/` or `@` menu; typing opens it again.
+    pub picks_shut: bool,
+    pub picks_scroll: gpui::ScrollHandle,
     pub list: ListState,
     /// (chat, number of rows) the list was built for.
     pub listed: (String, usize),
     pub folded: std::collections::HashMap<u64, bool>,
     pub ticking: bool,
     pub instead: Entity<Editor>,
+    pub editing: Option<crate::said::Editing>,
+    /// (chat, row) of a rewind that waits for a word about the files.
+    pub going_back: Option<(String, usize)>,
+    /// The row whose text was just copied.
+    pub copied: Option<usize>,
 
     pub turn: usize,
     pub open_parts: [bool; 5],
@@ -80,6 +88,9 @@ pub struct Shell {
 
     pub command: Option<Entity<Editor>>,
     pub command_at: usize,
+    pub command_scroll: gpui::ScrollHandle,
+    /// The keyboard stays here while the trust dialog is open.
+    pub dialog: FocusHandle,
     /// The system's folder window is open.
     pub picking: bool,
     pub trust_closed: Vec<String>,
@@ -104,6 +115,9 @@ pub struct Shell {
     pub try_command: Entity<Editor>,
     pub rule_texts: Vec<Entity<Editor>>,
     pub rules: Vec<Rule>,
+    /// The daemon's rules as last seen, and what was sent and has not come back yet.
+    pub rules_seen: (String, Vec<Rule>),
+    pub rules_sent: Vec<Vec<Rule>>,
     pub open_servers: Vec<String>,
     pub endpoint: Entity<Editor>,
     pub key: Entity<Editor>,
@@ -172,11 +186,16 @@ impl Shell {
             focus: cx.focus_handle(),
             composer: composer.clone(),
             picked: 0,
+            picks_shut: false,
+            picks_scroll: Default::default(),
             list,
             listed: Default::default(),
             folded: Default::default(),
             ticking: false,
             instead: line("For example: only check that it compiles", cx),
+            editing: None,
+            going_back: None,
+            copied: None,
             turn: 0,
             open_parts: [false; 5],
             not_loaded: false,
@@ -184,6 +203,8 @@ impl Shell {
             change: 0,
             command: None,
             command_at: 0,
+            command_scroll: Default::default(),
+            dialog: cx.focus_handle(),
             picking: false,
             trust_closed: vec![],
             review: String::new(),
@@ -202,6 +223,8 @@ impl Shell {
             try_command: line("cargo test --lib", cx),
             rule_texts: vec![],
             rules: vec![],
+            rules_seen: Default::default(),
+            rules_sent: vec![],
             open_servers: vec![],
             endpoint: line("https://api.anthropic.com", cx),
             key: cx.new(|cx| Editor::secret("Paste a key", cx)),
@@ -271,6 +294,7 @@ impl Shell {
         match f {
             None => {
                 self.linked = false;
+                self.error.clear();
                 self.reconnect(cx);
             }
             Some(Frame::Error { message }) => self.error = message,
@@ -294,7 +318,7 @@ impl Shell {
         let chat = self.s.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
         let (out, mut done) = mpsc::unbounded();
         std::thread::spawn(move || {
-            for _ in 0..600 {
+            while !out.is_closed() {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 if let Ok(c) = client::connect(&paths::socket()) {
                     let _ = out.unbounded_send(c);
@@ -322,6 +346,24 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// It may have been stopped on purpose, so it is started again only when asked. [`reconnect`]
+    /// finds it by itself.
+    fn start_daemon(&mut self, cx: &mut Context<Self>) {
+        let demo = self.s.connection.scripted;
+        self.error.clear();
+        let start = cx.background_executor().spawn(async move { client::connect_or_start(demo).map(drop).map_err(|e| format!("{e:#}")) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = start.await {
+                let _ = this.update(cx, |s: &mut Shell, cx| {
+                    s.error = e;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn after_state(&mut self, cx: &mut Context<Self>) {
@@ -447,7 +489,13 @@ impl Shell {
     /// Remember where a button stands, for the menu above it.
     pub fn spot(&self, name: &'static str) -> impl IntoElement {
         let spots = self.spots.clone();
-        gpui::canvas(move |b, _, _| drop(spots.borrow_mut().insert(name, b.origin.x.into())), |_, _, _, _| ()).absolute().inset_0()
+        gpui::canvas(
+            move |b, _, _| {
+                spots.borrow_mut().insert(name, b.origin.x.into());
+            },
+            |_, _, _, _| (),
+        )
+        .absolute().inset_0()
     }
 
     /// What closed since the last frame.
@@ -470,7 +518,20 @@ impl Shell {
         }
     }
 
+    fn save(&mut self, _: &lumen_ui::editor::Save, _: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Automation => self.save_automation(cx),
+            Page::Instructions => self.save_file(cx),
+            _ => {}
+        }
+    }
+
     fn new_chat(&mut self, _: &NewChat, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trust_wanted().is_some() {
+            return;
+        }
+        // It would stay over the chat that gets the keys.
+        self.command = None;
         self.start_chat(window, cx);
     }
     /// A chat belongs to a folder: without one, ask for it first.
@@ -547,7 +608,7 @@ impl Shell {
 
     fn error_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let text = if !self.linked {
-            "Lost the connection to the background process. Trying again…".to_owned()
+            if self.error.is_empty() { "The background process has stopped. Your chats are saved.".to_owned() } else { self.error.clone() }
         } else {
             self.error_last.clone()
         };
@@ -570,6 +631,7 @@ impl Shell {
                     .bg(surface_1())
                     .body()
                     .child(grow().child(select::text(text)))
+                    .when(!self.linked, |d| d.child(small_button("start-daemon", "Start it again", true).on_click(cx.listener(|s, _, _, cx| s.start_daemon(cx)))))
                     .when(self.linked, |d| {
                         d.child(icon_button("error-close", "close", false).on_click(cx.listener(|s, _, _, cx| {
                             s.error.clear();
@@ -588,11 +650,21 @@ impl Render for Shell {
         select::begin("page");
         self.watch();
         // What had the focus may be gone with a closed menu or page; without any, no key works.
-        cx.on_next_frame(window, |s, window, cx| {
+        let had = window.focused(cx);
+        cx.on_next_frame(window, move |s, window, cx| {
             if s.moving.take() {
                 cx.notify();
             }
-            if !s.focus.contains_focused(window, cx) {
+            // Something took the focus since: it is not drawn yet, so it only looks lost.
+            // The frame that draws it looks again.
+            if window.focused(cx) != had {
+                return;
+            }
+            if s.trust_wanted().is_some() {
+                if !s.dialog.contains_focused(window, cx) {
+                    window.focus(&s.dialog, cx);
+                }
+            } else if !s.focus.contains_focused(window, cx) {
                 let to = if s.page == Page::Chat && !s.s.first_run { s.composer.focus_handle(cx) } else { s.focus.clone() };
                 window.focus(&to, cx);
             }
@@ -613,6 +685,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::new_chat))
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::save))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.pressed_shut = None))
             .on_action(|_: &Next, w, cx| w.focus_next(cx))
             .on_action(|_: &Prev, w, cx| w.focus_prev(cx));

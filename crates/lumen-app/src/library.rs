@@ -1,6 +1,6 @@
 //! Instructions and skills: one list, what loads when, and a plain editor.
 
-use gpui::{AppContext, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui::{AppContext, Context, Focusable, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 use lumen_proto::{automation::glob_any, *};
 use lumen_ui::*;
 
@@ -20,13 +20,15 @@ impl Shell {
     }
 
     fn start_naming(&mut self, what: &'static str, hint: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui::Focusable;
+        if what != "extension" && self.keep_file("", cx) {
+            return;
+        }
         let e = cx.new(|cx| Editor::line(hint, cx));
         window.focus(&e.focus_handle(cx), cx);
-        let sub = cx.subscribe_in(&e, window, |s: &mut Self, e, ev: &EditorEvent, _, cx| match ev {
+        let sub = cx.subscribe_in(&e, window, |s: &mut Self, e, ev: &EditorEvent, w, cx| match ev {
             EditorEvent::Submit => {
                 let name = e.read(cx).text().trim().to_owned();
-                s.create_named(&name, cx);
+                s.create_named(&name, w, cx);
             }
             EditorEvent::Cancel => {
                 s.naming = None;
@@ -40,7 +42,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn create_named(&mut self, name: &str, cx: &mut Context<Self>) {
+    fn create_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((what, _)) = &self.naming else { return };
         let clean: String = name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
         if clean.trim_matches('-').is_empty() {
@@ -66,6 +68,8 @@ impl Shell {
         self.open_file = path;
         self.file_base = text.clone();
         self.file.update(cx, |f, cx| f.set_text(text, cx));
+        // The next thing to do is to write it.
+        window.focus(&self.file.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -77,9 +81,9 @@ impl Shell {
                 .gap(px(10.))
                 .child(div().muted().child(format!("Name of the new {what}")))
                 .child(field(true).w(px(280.)).child(e.clone()))
-                .child(button("create", "Create", false).on_click(cx.listener(|s, _, _, cx| {
+                .child(button("create", "Create", false).on_click(cx.listener(|s, _, w, cx| {
                     let name = s.naming.as_ref().map(|n| n.1.read(cx).text().to_owned()).unwrap_or_default();
-                    s.create_named(&name, cx);
+                    s.create_named(&name, w, cx);
                 }))),
         )
     }
@@ -92,6 +96,7 @@ impl Shell {
         let editing = !self.open_file.is_empty();
         // The editor takes half the page: only the main columns stay.
         let split = editing;
+        let narrow = Self::narrow(window);
         let path = self.check.read(cx).text().trim().trim_start_matches("./").to_owned();
         let loads = |i: &LibItem| i.active && (i.globs.is_empty() || path.is_empty() || glob_any(&i.globs, &path));
         let rules: Vec<&LibItem> = self.s.library.iter().filter(|i| !i.skill).collect();
@@ -119,7 +124,7 @@ impl Shell {
             let few = place == Place::Personal && !self.more_skills && all.len() > 12;
             let hidden = if few { all.len() - 10 } else { 0 };
             let cols: &[(&str, f32)] =
-                if split { &[("Name", 52.), ("Loads", 32.), ("On", 16.)] } else { &[("Name", 38.), ("Kind", 12.), ("Loads", 18.), ("Size", 10.), ("Last used", 14.), ("On", 8.)] };
+                if split { &[("Name", 52.), ("Loads", 32.), ("On", 16.)] } else if narrow { &[("Name", 38.), ("Kind", 18.), ("Loads", 22.), ("Size", 12.), ("On", 10.)] } else { &[("Name", 38.), ("Kind", 12.), ("Loads", 18.), ("Size", 10.), ("Last used", 14.), ("On", 8.)] };
             let mut t = col().child(div().pb(px(14.)).text_size(px(15.)).font_weight(MEDIUM).strong().child(name)).child(head(cols));
             for i in all.iter().take(if few { 10 } else { usize::MAX }) {
                 let (p, key, on) = (i.path.clone(), i.path.clone(), i.on);
@@ -143,18 +148,14 @@ impl Shell {
                                 .child(div().small().subtle().truncate().child(i.first.clone()))
                                 .when(!i.note.is_empty(), |d| d.child(div().pt(px(2.)).small().text_color(ink()).child(i.note.clone()))),
                         )
-                        .when(!split, |d| d.child(cell(12.).child(if i.skill { "Skill" } else { "Instruction" })))
-                        .child(cell(if split { 32. } else { 18. }).child(when))
-                        .when(!split, |d| d.child(cell(10.).child(div().num().child(approx(i.tokens)))).child(cell(14.).child(ago(i.last_used_ms))))
-                        .child(cell(if split { 16. } else { 8. }).flex().justify_end().child(toggle(gpui::SharedString::from(format!("on-{}", i.path)), on).on_click(cx.listener(move |s, _, _, cx| {
+                        .when(!split, |d| d.child(cell(cols[1].1).child(if i.skill { "Skill" } else { "Instruction" })))
+                        .child(cell(if split { 32. } else { cols[2].1 }).child(when))
+                        .when(!split, |d| d.child(cell(cols[3].1).child(div().num().child(approx(i.tokens)))).when(!narrow, |d| d.child(cell(14.).child(ago(i.last_used_ms)))))
+                        .child(cell(cols[cols.len() - 1].1).flex().justify_end().child(toggle(gpui::SharedString::from(format!("on-{}", i.path)), on).on_click(cx.listener(move |s, _, _, cx| {
                             cx.stop_propagation();
                             s.send(Request::Toggle { key: key.clone(), on: !on });
                         }))))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            if s.file.read(cx).text() != s.file_base && !s.open_file.is_empty() {
-                                s.error = "Save or undo the changes in the open file first.".into();
-                                return cx.notify();
-                            }
                             s.open_library_file(&p, cx)
                         })),
                 );
@@ -169,6 +170,32 @@ impl Shell {
         }
         let empty = items.is_empty();
         let folder = menu_button("folder", self.project_name(), self.menu == Menu::Folder).h(px(40.)).border_color(line_2()).px(px(12.));
+        let popup = if self.shows(Menu::New) {
+            Some(self.as_menu(
+                Menu::New,
+                -6.,
+                menu()
+                    .w(px(320.))
+                    .child(two_lines("new-instruction", "Instruction", "Text the model gets always or for some files").on_click(cx.listener(|s, _, w, cx| s.ask_name("instruction", w, cx))))
+                    .child(two_lines("new-skill", "Skill", "A guide the model opens when it needs it").on_click(cx.listener(|s, _, w, cx| s.ask_name("skill", w, cx)))),
+                cx,
+            ))
+        } else if self.shows(Menu::Folder) {
+            let m = menu().w(px(280.)).children(self.s.projects.iter().enumerate().map(|(n, p)| {
+                let path = p.path.clone();
+                item(("folder", n), p.path == self.s.project).child(grow().truncate().child(p.name.clone())).on_click(cx.listener(move |s, _, _, cx| {
+                    s.close_menu(cx);
+                    if s.keep_file("", cx) {
+                        return;
+                    }
+                    s.send(Request::OpenProject { path: path.clone() });
+                    s.open_file.clear();
+                }))
+            }));
+            Some(self.as_menu(Menu::Folder, -6., m, cx))
+        } else {
+            None
+        };
         let list = page("instructions")
             .child(
                 div()
@@ -182,7 +209,8 @@ impl Shell {
                             .relative()
                             .gap(px(8.))
                             .child(folder.on_click(cx.listener(|s, _, _, cx| s.flip(Menu::Folder, cx))))
-                            .child(button("new", "New", !editing && !empty).on_click(cx.listener(|s, _, _, cx| s.flip(Menu::New, cx)))),
+                            .child(button("new", "New", !editing && !empty).on_click(cx.listener(|s, _, _, cx| s.flip(Menu::New, cx))))
+                            .children(popup.map(|p| gpui::deferred(div().absolute().right_0().top(px(48.)).child(p)))),
                     ),
             )
             .map(|d| {
@@ -199,29 +227,6 @@ impl Shell {
                     d.child(body)
                 }
             });
-        let popup = if self.shows(Menu::New) {
-            Some(self.as_menu(
-                Menu::New,
-                -6.,
-                menu()
-                    .w(px(320.))
-                    .child(two_lines("new-instruction", "Instruction", "Text the model gets always or for some files").on_click(cx.listener(|s, _, w, cx| s.ask_name("instruction", w, cx))))
-                    .child(two_lines("new-skill", "Skill", "A guide the model opens when it needs it").on_click(cx.listener(|s, _, w, cx| s.ask_name("skill", w, cx)))),
-                cx,
-            ))
-        } else if self.shows(Menu::Folder) {
-            let m = menu().w(px(280.)).children(self.s.projects.iter().enumerate().map(|(n, p)| {
-                let path = p.path.clone();
-                item(("folder", n), p.path == self.s.project).child(grow().truncate().child(p.name.clone())).on_click(cx.listener(move |s, _, _, cx| {
-                    s.send(Request::OpenProject { path: path.clone() });
-                    s.open_file.clear();
-                    s.close_menu(cx);
-                }))
-            }));
-            Some(self.as_menu(Menu::Folder, -6., m, cx))
-        } else {
-            None
-        };
         let side = editing.then(|| motion::enter(gpui::SharedString::from(format!("file-{}", self.open_file)), div().h_full().child(self.file_panel(cx)), 24., 0.));
         div()
             .relative()
@@ -230,7 +235,6 @@ impl Shell {
             .min_w_0()
             .h_full()
             .child(list)
-            .children(popup.map(|p| div().absolute().top(px(96.)).right(px(if editing && !Self::overlay(window) { 560. } else { 40. })).child(p)))
             .children(side.map(|p| if Self::overlay(window) { div().absolute().top_0().right_0().bottom_0().occlude().child(p) } else { div().h_full().child(p) }))
     }
 
@@ -284,7 +288,7 @@ impl Shell {
                             row()
                                 .gap(px(8.))
                                 .child(small_button("take", "Load the new version", false).on_click(cx.listener(|s, _, _, cx| {
-                                    let p = s.open_file.clone();
+                                    let p = std::mem::take(&mut s.open_file);
                                     s.open_library_file(&p, cx);
                                 })))
                                 .child(small_button("keep", "Keep mine", false).on_click(cx.listener(|s, _, _, cx| {

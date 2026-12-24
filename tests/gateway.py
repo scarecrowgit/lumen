@@ -21,13 +21,13 @@ def models():
 
 
 class Gateway:
-    def __init__(self):
+    def __init__(self, port=0, list=models):
         self.asked = asked = []
 
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_GET(self):
-                self.reply("application/json", json.dumps({"object": "list", "data": models()}))
+                self.reply("application/json", json.dumps({"object": "list", "data": list()}))
             def do_POST(self):
                 b = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 asked.append(b)
@@ -35,6 +35,6 @@ class Gateway:
                 self.reply("text/event-stream", part({"content": f"{b['model']} at {b.get('reasoning_effort', 'its own')} effort"}) + part({}, "stop") + "data: [DONE]\n\n")
             def reply(self, kind, text):
                 t = text.encode(); self.send_response(200); self.send_header("content-type", kind); self.send_header("content-length", str(len(t))); self.end_headers(); self.wfile.write(t)
-        self.http = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.http = ThreadingHTTPServer(("127.0.0.1", port), H)
         self.url = f"http://127.0.0.1:{self.http.server_port}/v1"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
