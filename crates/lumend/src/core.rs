@@ -50,9 +50,12 @@ pub struct Mark {
 }
 
 /// A chat as it was before a rewind.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Past {
+    /// Still open, so that undoing does not have to come back to a session that was just left.
+    #[serde(skip)]
+    pub conn: Option<Conn>,
     pub note: String,
     /// The first turn that was taken back.
     pub from: u32,

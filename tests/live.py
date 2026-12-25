@@ -156,7 +156,7 @@ def stopping(l):
     l.send("stop", session=id)
     s = l.idle(10); got = s["items"][-1].get("text", ""); time.sleep(2)
     assert l.state["session"]["items"][-1].get("text", "") == got, "it went on writing after the stop"
-    assert "lighthouse" in l.say("What was the story about? One word.").lower()
+    t = l.say("What was the story about? One word."); assert "lighthouse" in t.lower(), l.show()
     l.send("send", session=id, text="Run the command: sleep 4; echo one", now=False)
     l.until("works", lambda s: s["session"]["status"] == "working")
     l.send("send", session=id, text="Answer only: SECOND", now=False); l.send("send", session=id, text="Answer only: THIRD", now=False)

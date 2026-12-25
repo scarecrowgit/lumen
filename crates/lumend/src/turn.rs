@@ -144,7 +144,9 @@ fn begin(core: &Arc<Core>, chat: &str, text: String, mine: bool) {
             c.items.push(Item::User { text: text.clone(), turn: c.turn, at_ms: now_ms() });
             c.marks.push(Mark { turn: c.turn, files: c.files.len(), loaded: c.loaded.len(), sent: None });
             // One message after a rewind it can still be undone, not later.
-            c.past.take_if(|p| c.turn > p.from);
+            if let Some(old) = c.past.take_if(|p| c.turn > p.from).and_then(|p| p.conn) {
+                old.close();
+            }
             c.turn_label = format!("Turn {}: {}", c.turn, title_of(&text));
             if c.title.is_empty() {
                 c.title = title_of(&text);
@@ -252,16 +254,22 @@ fn connection(core: &Arc<Core>, chat: &str, project: &str) -> Result<Conn> {
     } else {
         conn.attach(&sid).context("jcode no longer has this chat")?
     };
-    conn.tools(&defs)?;
+    adopt(core, chat, project, sid, conn.clone(), rx)?;
+    Ok(conn)
+}
+
+/// From now on the chat talks to jcode over `conn`, which has the session `sid` open.
+fn adopt(core: &Arc<Core>, chat: &str, project: &str, sid: String, conn: Conn, rx: mpsc::Receiver<Value>) -> Result<()> {
+    conn.tools(&tools::all(core, project, true))?;
     tune(core, chat, Some(&conn))?;
     core.chat(chat, |c| {
         c.jcode = sid;
         c.live.conn = Some(conn.clone());
     });
-    let who = Caller { chat: chat.into(), project: project.into(), conn: conn.clone(), sub: None, owed: Arc::default(), idle: Arc::default(), stops: 0 };
+    let who = Caller { chat: chat.into(), project: project.into(), conn, sub: None, owed: Arc::default(), idle: Arc::default(), stops: 0 };
     let core = core.clone();
     std::thread::spawn(move || listen(&core, &who, rx));
-    Ok(conn)
+    Ok(())
 }
 
 /// `/skill rest` and `@file` become text the model can use.
@@ -304,6 +312,10 @@ fn listen(core: &Arc<Core>, who: &Caller, rx: mpsc::Receiver<Value>) {
     // jcode message id → row of the text being written.
     let mut open: Option<(String, usize)> = None;
     for v in rx {
+        // Kept open for undoing a rewind: the chat goes on elsewhere.
+        if !core.st.lock().unwrap().chats.get(chat).is_some_and(|c| c.live.conn.as_ref().is_some_and(|now| now.same(&who.conn))) {
+            continue;
+        }
         match s(&v, "ev") {
             "text_delta" | "text_replace" => {
                 let (id, text, whole) = (s(&v, "message_id").to_owned(), s(&v, "text"), v["ev"] == "text_replace");
@@ -560,9 +572,10 @@ fn hold<R>(core: &Core, chat: &str, f: impl FnOnce(&mut Chat) -> Option<R>) -> R
     .context("The chat is gone")?
 }
 
-fn release(c: &mut Chat) {
-    c.live.busy = false;
-    c.settle();
+/// The end of [`hold`]. What was sent meanwhile waits in the queue.
+fn release(core: &Arc<Core>, chat: &str) {
+    core.chat(chat, |c| c.live.busy = false);
+    flush(core, chat);
 }
 
 /// The end of the retold part of a message, see [`retell`].
@@ -616,9 +629,18 @@ fn retell(items: &[Item], window: u32) -> String {
     format!("<conversation>\nThis was said before:\n\n{}{TOLD}", parts.join("\n\n"))
 }
 
-/// The chat before its row `n`, for jcode: (a session of its own, what a new session has to be
-/// told). The chat's own session stays as it is.
-fn before(core: &Arc<Core>, chat: &str, project: &str, n: usize) -> Result<(String, String)> {
+/// Where a chat goes on: a jcode session, or what a new one has to be told.
+#[derive(Default)]
+struct Start {
+    sid: String,
+    told: String,
+    /// The session is open here already. jcode loses messages, and even what was just taken back,
+    /// when a session is left and opened again at once.
+    conn: Option<(Conn, mpsc::Receiver<Value>)>,
+}
+
+/// The chat before its row `n`, in a session of its own. The chat's session stays as it is.
+fn before(core: &Arc<Core>, chat: &str, project: &str, n: usize) -> Result<Start> {
     let (items, sid, window) = core
         .with(|st| {
             let c = st.chats.get(chat)?;
@@ -642,21 +664,20 @@ fn before(core: &Arc<Core>, chat: &str, project: &str, n: usize) -> Result<(Stri
             })
             .collect();
         let texts: Vec<&str> = said.iter().map(|s| s.1).collect();
-        let Some(at) = said.iter().position(|s| s.0 >= n) else { return Ok((conn.fork()?, String::new())) };
+        let Some(at) = said.iter().position(|s| s.0 >= n) else { return Ok(Start { sid: conn.fork()?, ..Default::default() }) };
         if let Some(keep) = place(&rows, &texts, at).filter(|k| *k > 0 && *k >= summed) {
             let sid = conn.fork()?;
-            let (copy, _events) = core.open_engine()?;
+            let (copy, events) = core.open_engine()?;
             copy.attach(&sid)?;
             copy.rewind(keep)?;
             // Trust, but check: a message that was taken back must not come back.
-            let good = copy.history().is_ok_and(|(_, left)| left == rows[..keep]);
-            copy.close();
-            if good {
-                return Ok((sid, String::new()));
+            if copy.history().is_ok_and(|(_, left)| left == rows[..keep]) {
+                return Ok(Start { sid, conn: Some((copy, events)), ..Default::default() });
             }
+            copy.close();
         }
     }
-    Ok((String::new(), retell(&items[..n], window)))
+    Ok(Start { told: retell(&items[..n], window), ..Default::default() })
 }
 
 /// Drop the row `n`, which began the turn `from`, and everything after it. `fresh`: the model starts anew.
@@ -695,11 +716,9 @@ fn turn_of(c: &Chat, n: usize) -> Option<u32> {
 /// Take back the message in row `n` and all that followed. With `text` that is said instead.
 pub fn rewind(core: &Arc<Core>, chat: &str, n: usize, files: bool, text: Option<String>) -> Result<()> {
     let (project, from, edits) = hold(core, chat, |c| Some((c.project.clone(), turn_of(c, n)?, c.edits.clone())))?;
-    let (sid, told) = before(core, chat, &project, n).inspect_err(|_| {
-        core.chat(chat, release);
-    })?;
+    let new = before(core, chat, &project, n).inspect_err(|_| release(core, chat))?;
     let (put, left) = if files { crate::core::put_back(&project, &edits, None, from) } else { Default::default() };
-    let old = core.chat(chat, |c| {
+    let jobs = core.chat(chat, |c| {
         let gone = c.items[n..].iter().filter(|i| matches!(i, Item::User { .. })).count();
         let count = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
         let mut note = format!("{} taken back", count(gone, "message"));
@@ -710,13 +729,14 @@ pub fn rewind(core: &Arc<Core>, chat: &str, n: usize, files: bool, text: Option<
             note += &format!(". {}", crate::core::left_alone(&left));
         }
         let was = Past {
+            conn: c.live.conn.take(),
             note,
             from,
             put: put.clone(),
             title: c.title.clone(),
             items: c.items.clone(),
-            jcode: std::mem::replace(&mut c.jcode, sid.clone()),
-            told: std::mem::replace(&mut c.told, told),
+            jcode: std::mem::replace(&mut c.jcode, new.sid.clone()),
+            told: std::mem::replace(&mut c.told, new.told),
             turn: c.turn,
             turn_label: c.turn_label.clone(),
             edits: c.edits.clone(),
@@ -726,19 +746,26 @@ pub fn rewind(core: &Arc<Core>, chat: &str, n: usize, files: bool, text: Option<
             marks: c.marks.clone(),
             context: c.context.clone(),
         };
-        c.past = Some(Box::new(was));
-        trim(c, n, from, sid.is_empty());
+        if let Some(older) = c.past.replace(Box::new(was)).and_then(|p| p.conn) {
+            older.close();
+        }
+        trim(c, n, from, new.sid.is_empty());
         // Edits that stay belong to the turns that are left.
         c.edits.retain(|e| e.turn < from || !put.iter().any(|p| p.path == e.path));
         c.edits.iter_mut().for_each(|e| e.turn = e.turn.min(c.turn));
         leave(c)
     });
-    end(old);
-    core.refresh();
-    core.save();
-    if let Some(t) = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) {
-        begin(core, chat, t, true);
+    jobs.iter().flatten().for_each(|j| tools::kill(j));
+    if let Some((conn, events)) = new.conn {
+        settle_in(core, chat, &project, new.sid, conn, events);
     }
+    core.refresh();
+    // The new text goes before anything that was sent meanwhile.
+    if let Some(t) = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) {
+        core.chat(chat, |c| c.queue.insert(0, t));
+    }
+    release(core, chat);
+    core.save();
     Ok(())
 }
 
@@ -753,13 +780,20 @@ pub fn undo_rewind(core: &Arc<Core>, chat: &str) -> Result<()> {
     }
     let old = core.chat(chat, |c| {
         let p = *past;
+        let left = std::mem::replace(&mut c.live.conn, p.conn);
         (c.title, c.items, c.jcode, c.told) = (p.title, p.items, p.jcode, p.told);
         (c.turn, c.turn_label, c.edits, c.context) = (p.turn, p.turn_label, p.edits, p.context);
         (c.files, c.loaded, c.sent, c.marks) = (p.files, p.loaded, p.sent, p.marks);
-        leave(c)
+        (left, leave(c))
     });
-    end(old);
+    if let Some((conn, jobs)) = old {
+        jobs.iter().for_each(|j| tools::kill(j));
+        conn.inspect(Conn::close);
+    }
+    // The model may have been changed meanwhile. If jcode is not there, the next message sees to it.
+    let _ = tune(core, chat, None);
     core.refresh();
+    release(core, chat);
     core.save();
     left.sort();
     left.dedup();
@@ -769,19 +803,18 @@ pub fn undo_rewind(core: &Arc<Core>, chat: &str) -> Result<()> {
     Ok(())
 }
 
-/// The chat goes on in another jcode session. What still ran for the old one ends, like with Stop.
-fn leave(c: &mut Chat) -> (Option<Conn>, Vec<Arc<crate::core::Job>>) {
+/// What still runs for the turns that are gone ends, like with Stop.
+fn leave(c: &mut Chat) -> Vec<Arc<crate::core::Job>> {
     c.live.stops += 1;
     c.live.late.clear();
-    release(c);
-    (c.live.conn.take(), c.live.jobs.values().cloned().collect())
+    c.status = Status::Idle;
+    c.live.jobs.values().cloned().collect()
 }
 
-fn end(old: Option<(Option<Conn>, Vec<Arc<crate::core::Job>>)>) {
-    let Some((conn, jobs)) = old else { return };
-    jobs.iter().for_each(|j| tools::kill(j));
-    if let Some(c) = conn {
-        c.close();
+/// Go on over a connection that is open already. If that fails, the next message opens its own.
+fn settle_in(core: &Arc<Core>, chat: &str, project: &str, sid: String, conn: Conn, events: mpsc::Receiver<Value>) {
+    if adopt(core, chat, project, sid, conn.clone(), events).is_err() {
+        conn.close();
     }
 }
 
@@ -798,13 +831,15 @@ pub fn branch(core: &Arc<Core>, chat: &str, n: Option<usize>) -> Result<String> 
         Some(n) => before(core, chat, &project, n),
         // Rewound and not sent anything since: there is no session to copy yet.
         None => match core.chat(chat, |c| (c.jcode.is_empty(), c.told.clone())) {
-            Some((true, told)) => Ok((String::new(), told)),
-            _ => connection(core, chat, &project).and_then(|c| c.fork()).map(|sid| (sid, String::new())),
+            Some((true, told)) => Ok(Start { told, ..Default::default() }),
+            _ => connection(core, chat, &project).and_then(|c| c.fork()).map(|sid| Start { sid, ..Default::default() }),
         },
     };
-    core.chat(chat, release);
-    let (sid, told) = r?;
-    let new = create(core, New { project, title: String::new(), mode: Mode::AskFirst, from_auto: false, on_permission: String::new() });
+    if r.is_err() {
+        release(core, chat);
+    }
+    let start = r?;
+    let new = create(core, New { project: project.clone(), title: String::new(), mode: Mode::AskFirst, from_auto: false, on_permission: String::new() });
     core.with(|st| {
         let c = st.chats.get(chat)?;
         let mut copy = Chat {
@@ -815,8 +850,8 @@ pub fn branch(core: &Arc<Core>, chat: &str, n: Option<usize>) -> Result<String> 
             model: c.model.clone(),
             effort: c.effort.clone(),
             items: c.items.clone(),
-            jcode: sid,
-            told,
+            jcode: start.sid.clone(),
+            told: start.told,
             turn: c.turn,
             turn_label: c.turn_label.clone(),
             files: c.files.clone(),
@@ -836,6 +871,10 @@ pub fn branch(core: &Arc<Core>, chat: &str, n: Option<usize>) -> Result<String> 
         st.chats.insert(new.clone(), copy);
         Some(())
     });
+    if let Some((conn, events)) = start.conn {
+        settle_in(core, &new, &project, start.sid, conn, events);
+    }
+    release(core, chat);
     core.save();
     Ok(new)
 }
