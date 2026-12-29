@@ -960,7 +960,19 @@ def unqueue(l):
     l.until("done", lambda s: s["session"]["status"] == "idle" and said(l) == ["Run something slow"], 40)
 
 
-SCENES = [unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def suggestion(l):
+    """Off unless switched on: then one likely next message after a turn, gone when the next one starts."""
+    from gateway import Gateway, model
+    g = Gateway(list=lambda: [model("m/one", context_length=100000)], say=lambda b: '"Run the tests"' if "most likely write next" in since_body(b) else "done"); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    id = turns(l, "one"); time.sleep(1.5); assert len(g.asked) <= 2 and not l.state["session"]["suggestion"] and not l.state["suggest"], g.asked
+    l.send("set_suggest", on=True); l.until("on", lambda s: s["suggest"])
+    turns(l, "two", id=id); l.until("a suggestion", lambda s: s["session"]["suggestion"] == "Run the tests")
+    assert not [b for b in g.asked if "most likely write next" in since_body(b)][-1].get("tools")
+    l.send("set_suggest", on=False); l.until("gone", lambda s: not s["suggest"] and not s["session"]["suggestion"])
+
+
+SCENES = [suggestion, unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

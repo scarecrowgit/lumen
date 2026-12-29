@@ -34,6 +34,8 @@ pub struct Settings {
     /// Folders opened with "Open without them".
     pub declined: BTreeSet<PathBuf>,
     pub rules: Vec<Rule>,
+    /// Ask for a likely next message after each turn.
+    pub suggest: bool,
     /// Extension folder → its settings.
     pub values: BTreeMap<String, BTreeMap<String, String>>,
 }

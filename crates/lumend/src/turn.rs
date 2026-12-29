@@ -141,6 +141,10 @@ fn not_sent(b: automations::Stop) -> Item {
     Item::Blocked { target: NOT_SENT.into(), reason: b.reason, by_name: b.name, by_path: b.path }
 }
 
+pub(crate) fn stopped(c: &Chat) -> bool {
+    c.live.stopped
+}
+
 pub fn stops(core: &Core, chat: &str) -> u64 {
     core.st.lock().unwrap().chats.get(chat).map(|c| c.live.stops).unwrap_or(u64::MAX)
 }
@@ -193,6 +197,7 @@ pub(crate) fn begin_when(core: &Arc<Core>, chat: &str, text: String, mine: bool,
         (c.live.busy, c.live.stopped) = (true, false);
         (c.live.errored, c.live.asked) = (false, false);
         c.live.serial += 1;
+        c.live.suggestion.clear();
         if mine {
             (c.live.begun, c.live.continued) = (true, 0);
             c.turn += 1;
@@ -565,6 +570,7 @@ fn over(core: &Arc<Core>, chat: &str, natural: bool) {
         flush(core, chat);
         // What waited in the queue goes first; the goal is judged after the turn that leaves nothing.
         crate::goal::after_turn(core, chat);
+        crate::suggest::after_turn(core, chat);
     }
 }
 

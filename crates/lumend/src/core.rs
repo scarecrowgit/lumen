@@ -154,6 +154,7 @@ pub struct Live {
     /// This turn met an error, or left a question or a plan to answer.
     pub errored: bool,
     pub asked: bool,
+    pub suggestion: String,
 }
 
 impl Chat {
@@ -797,6 +798,7 @@ impl Core {
             sandbox: st.sandbox.clone(),
             settings_path: if st.broken_settings.is_empty() { paths::tilde(settings::path()) } else { st.broken_settings.clone() },
             default_mode: st.set.default_mode,
+            suggest: st.set.suggest,
             rules: st.set.rules_for(project),
             projects: list
                 .iter()

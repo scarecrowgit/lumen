@@ -280,6 +280,15 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             let gone = core.chat(&session, |c| (c.queue.get(at) == Some(&text)).then(|| c.queue.remove(at))).flatten();
             gone.map(drop).context("That message has been sent already")
         }
+        Request::SetSuggest { on } => {
+            core.with(|st| {
+                st.set.suggest = on;
+                if !on {
+                    st.chats.values_mut().for_each(|c| c.live.suggestion.clear());
+                }
+            });
+            core.save_settings()
+        }
         Request::Stop { session } => {
             turn::stop(core, &session);
             Ok(())

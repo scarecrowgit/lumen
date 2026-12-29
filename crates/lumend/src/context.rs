@@ -270,6 +270,7 @@ pub fn view(st: &State, c: &Chat) -> SessionView {
         goal: c.goal.clone(),
         repeat: c.repeat.clone(),
         usage: c.spent.clone(),
+        suggestion: c.live.suggestion.clone(),
     }
 }
 

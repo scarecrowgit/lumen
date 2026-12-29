@@ -416,6 +416,9 @@ pub struct SessionView {
     pub goal: Option<Goal>,
     #[serde(default)]
     pub repeat: Option<Repeat>,
+    /// A likely next message, shown as the field's hint. Empty: none.
+    #[serde(default)]
+    pub suggestion: String,
     /// Tokens the chat has used, by model: subagents and side questions too.
     #[serde(default)]
     pub usage: Vec<Spent>,
@@ -620,6 +623,8 @@ pub struct Snapshot {
     pub sandbox: Sandbox,
     pub settings_path: String,
     pub default_mode: Mode,
+    #[serde(default)]
+    pub suggest: bool,
     pub rules: Vec<Rule>,
     pub projects: Vec<Project>,
     /// The project the client works in.
@@ -675,6 +680,8 @@ pub enum Request {
     Loop { session: Option<String>, every: String, text: String },
     /// Drop the queued message number `at`, if it still says `text`.
     Unqueue { session: String, at: usize, text: String },
+    /// "Suggest the next message", off until asked for: it costs tokens.
+    SetSuggest { on: bool },
     Stop { session: String },
     StopJob { session: String, job: u32 },
     Answer { session: String, ask: u64, answer: Answer },

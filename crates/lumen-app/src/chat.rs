@@ -85,7 +85,12 @@ impl Shell {
             Some(Status::Waiting) => "Waiting for your answer above",
             _ => "Ask for a change, / for skills, @ for files",
         };
-        self.composer.update(cx, |e, cx| e.set_hint(hint, cx));
+        let offer = self.session().filter(|s| s.status == Status::Idle).map(|s| s.suggestion.clone()).filter(|s| !s.is_empty());
+        let hint = offer.as_ref().map_or_else(|| hint.to_owned(), |s| format!("{s} · Tab"));
+        self.composer.update(cx, |e, cx| {
+            e.offer = offer.is_some();
+            e.set_hint(hint, cx)
+        });
     }
 
     // ── the field ────────────────────────────────────────────────────────────
@@ -147,6 +152,11 @@ impl Shell {
                 }
             }
             EditorEvent::Tab if n > 0 => self.pick(self.picked, window, cx),
+            EditorEvent::Tab if self.composer.read(cx).text().is_empty() => {
+                if let Some(s) = self.session().map(|s| s.suggestion.clone()) {
+                    self.composer.update(cx, |c, cx| c.set_text(s, cx));
+                }
+            }
             EditorEvent::Submit if n > 0 => self.pick(self.picked, window, cx),
             EditorEvent::Submit => self.submit(false, window, cx),
             EditorEvent::Cancel => {

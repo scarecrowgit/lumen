@@ -235,6 +235,9 @@ fn plan(req: &Value) -> Say {
             None => say(&format!("RESULTS {}", serde_json::to_string(&results).unwrap_or_default())),
         };
     }
+    if ask.contains("most likely write next") {
+        return say("Run the tests again.");
+    }
     if ask.contains("is this goal met") {
         return say("yes: the script says so.");
     }

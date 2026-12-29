@@ -176,6 +176,8 @@ pub struct Editor {
     masked: bool,
     /// A menu is open above the field: arrows and Tab belong to it.
     pub menu: bool,
+    /// The hint is an offer: in an empty field Tab takes it.
+    pub offer: bool,
     marked: Option<Range<usize>>,
     selecting: bool,
     /// Column to keep when moving over short lines.
@@ -200,6 +202,7 @@ impl Editor {
             file: false,
             masked: false,
             menu: false,
+            offer: false,
             marked: None,
             selecting: false,
             goal: None,
@@ -477,7 +480,7 @@ impl Render for Editor {
             Escape => |_, cx| cx.emit(EditorEvent::Cancel),
             Save => |_, cx| cx.emit(EditorEvent::Save),
         );
-        d.on_action(cx.listener(|e, _: &Tab, w, cx| if e.menu { cx.emit(EditorEvent::Tab) } else { w.focus_next(cx) }))
+        d.on_action(cx.listener(|e, _: &Tab, w, cx| if e.menu || e.offer && e.buf.text.is_empty() { cx.emit(EditorEvent::Tab) } else { w.focus_next(cx) }))
             .on_action(cx.listener(|_, _: &BackTab, w, cx| w.focus_prev(cx)))
             .when(self.multiline, |d| d.overflow_y_scroll().track_scroll(&self.scroll))
             .child(Text { editor: cx.entity() })

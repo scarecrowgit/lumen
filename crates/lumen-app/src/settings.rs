@@ -148,6 +148,16 @@ impl Shell {
             .child(
                 col().max_w(px(760.)).child(title("Model for new chats")).child(self.model_settings(cx)),
             )
+            .child(self.suggest_setting(cx))
+    }
+
+    fn suggest_setting(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.s.suggest;
+        row()
+            .max_w(px(560.))
+            .gap(px(14.))
+            .child(toggle("suggest", on).on_click(cx.listener(move |s, _, _, _| s.send(Request::SetSuggest { on: !on }))))
+            .child(col().child(div().strong().child("Suggest the next message")).child(div().small().muted().child("Asks the model once more after each turn, which costs tokens. Tab takes the suggestion.")))
     }
 
     fn permissions_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

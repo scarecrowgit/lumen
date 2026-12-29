@@ -19,6 +19,7 @@ pub mod server;
 pub mod settings;
 pub mod shell;
 pub mod side;
+pub mod suggest;
 pub mod tools;
 pub mod trust;
 pub mod turn;
