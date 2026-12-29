@@ -657,7 +657,11 @@ pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str, kind: O
     };
     conn.send(task, None)?;
     let (mut text, mut id) = (String::new(), String::new());
-    let mut tally = crate::usage::Tally::default();
+    let other = {
+        let st = core.st.lock().unwrap();
+        st.chats.get(&who.chat).and_then(|c| crate::agents::model_for(&st.conn.models, &model, &c.model))
+    };
+    let mut tally = crate::usage::Tally::of(other);
     for v in rx {
         tally.see(core, &who.chat, &v);
         match s(&v, "ev") {

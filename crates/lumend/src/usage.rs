@@ -8,12 +8,17 @@ use crate::{core::Core, engine};
 /// The events of one connection, as far as they tell what was spent. jcode reports a call's
 /// tokens more than once, so only the latest report of a call counts, when the call is over.
 #[derive(Default)]
-pub struct Tally(Option<Value>);
+pub struct Tally(Option<Value>, Option<String>);
 
 impl Tally {
+    /// For a connection that asks another model than the chat's: a kind of agent may.
+    pub fn of(model: Option<String>) -> Tally {
+        Tally(None, model)
+    }
+
     pub fn see(&mut self, core: &Core, chat: &str, v: &Value) {
         if let Some(done) = self.take(v) {
-            count(core, chat, &done);
+            count(core, chat, self.1.as_deref(), &done);
         }
     }
 
@@ -30,12 +35,13 @@ impl Tally {
     }
 }
 
-fn count(core: &Core, chat: &str, v: &Value) {
+fn count(core: &Core, chat: &str, other: Option<&str>, v: &Value) {
     core.with(|st| {
         let anthropic = engine::is_anthropic(&st.conn.endpoint);
         let chosen = st.conn.model.clone();
         let Some(c) = st.chats.get_mut(chat) else { return };
-        let model = if c.model.is_empty() { chosen } else { c.model.clone() };
+        let own = if c.model.is_empty() { chosen } else { c.model.clone() };
+        let model = other.map_or(own, str::to_owned);
         add(&mut c.spent, &model, v, anthropic);
         c.live.dirty = true;
     });

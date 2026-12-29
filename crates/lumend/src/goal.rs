@@ -86,6 +86,8 @@ pub fn after_turn(core: &Arc<Core>, chat: &str) {
                 let go = same(c);
                 if go && let Some(g) = &mut c.goal {
                     (g.turns, g.reason) = (g.turns + 1, why.clone());
+                    // A check of `turn.end` has its five tries in each turn of the goal.
+                    c.live.continued = 0;
                     c.items.push(Item::Note { text: format!("Goal not met yet: {why}") });
                 }
                 go
