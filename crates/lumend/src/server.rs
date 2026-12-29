@@ -265,6 +265,17 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
                 }
             }
         }
+        Request::Loop { session, every, text } => {
+            let id = match (session.filter(|s| !s.is_empty()), every.is_empty()) {
+                (Some(s), _) => s,
+                (None, true) => return Ok(()),
+                (None, false) => {
+                    crate::repeat::interval(&every)?;
+                    new_chat(core, view, &text)?
+                }
+            };
+            crate::repeat::set(core, &id, &every, &text)
+        }
         Request::Stop { session } => {
             turn::stop(core, &session);
             Ok(())

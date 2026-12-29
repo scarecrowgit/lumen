@@ -920,7 +920,23 @@ def goal_wait(l):
     l.send("stop", session=id); l.idle()
 
 
-SCENES = [goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def loop(l):
+    """`/loop` sends its words when the chat is idle and the time has come, over a restart, until stopped or rewound past."""
+    l.ready(); id = turns(l, "hello")
+    for bad in "5s", "25h", "soon": l.send("loop", session=id, every=bad, text="x"); l.told(f"{bad} is not a time")
+    l.send("loop", session=id, every="30s", text="hello loop"); r = l.until("set", lambda s: s["session"]["repeat"])
+    assert r["every_s"] == 30 and said(l) == ["hello"], r
+    l.p.terminate(); l.p.wait(8); l.start(); l.until("again", lambda s: s["connection"]["state"]["state"] == "connected"); l.send("open_session", session=id); l.until("kept", lambda s: s["session"]["repeat"]["text"] == "hello loop")
+    l.until("it fires", lambda s: [i["text"] for i in s["session"]["items"] if i["item"] == "user"] == ["hello", "hello loop"] and s["session"]["status"] == "idle", 45)
+    assert l.state["session"]["repeat"]["next_ms"] > r["next_ms"]
+    # Taking back what the loop said leaves it; going back to before it was set ends it.
+    l.send("rewind", session=id, item=row(l, 1), files=False, text=None); l.until("rewound", lambda s: len(said(l)) == 1 and s["session"]["status"] == "idle"); assert l.state["session"]["repeat"]
+    l.send("rewind", session=id, item=0, files=False, text=None); l.until("gone", lambda s: not s["session"]["items"] and not s["session"]["repeat"])
+    l.send("loop", session=id, every="1h", text="later"); l.until("set", lambda s: s["session"]["repeat"])
+    l.send("loop", session=id, every="", text=""); l.until("stopped", lambda s: not s["session"]["repeat"] and s["session"]["items"][-1]["text"] == "Loop stopped")
+
+
+SCENES = [loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

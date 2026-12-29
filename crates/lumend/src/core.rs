@@ -117,6 +117,7 @@ pub struct Chat {
     /// The model had been told that plan mode is on; it is told again only when that changes.
     pub told_plan: bool,
     pub goal: Option<Goal>,
+    pub repeat: Option<Repeat>,
     pub updated_ms: u64,
     /// Started by an automation: its actions do not start other automations.
     pub from_auto: bool,

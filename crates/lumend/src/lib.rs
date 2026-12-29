@@ -13,6 +13,7 @@ pub mod library;
 pub mod mcp;
 pub mod mcp_http;
 pub mod policy;
+pub mod repeat;
 pub mod sandbox;
 pub mod server;
 pub mod settings;

@@ -213,6 +213,35 @@ impl Shell {
             .into_any_element()
     }
 
+    pub fn loop_command(&mut self, args: &str) {
+        let (every, text) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+        match every {
+            "" => self.error = "Say how often and what: /loop 5m check the build".into(),
+            "stop" | "clear" if text.is_empty() => self.send(Request::Loop { session: self.some_session(), every: String::new(), text: String::new() }),
+            _ => self.send(Request::Loop { session: self.some_session(), every: every.to_owned(), text: text.trim().to_owned() }),
+        }
+    }
+
+    /// The loop above the field: what, how often, when next, Stop.
+    pub fn loop_row(&mut self, repeat: Repeat, cx: &mut Context<Self>) -> AnyElement {
+        let left = repeat.next_ms.saturating_sub(now_ms()).div_ceil(1000);
+        let when = match left {
+            0 => "due".to_owned(),
+            1..60 => format!("next in {left}s"),
+            60..3600 => format!("next in {}m", left.div_ceil(60)),
+            _ => format!("next in {}h {}m", left / 3600, left % 3600 / 60),
+        };
+        row()
+            .px(px(4.))
+            .gap(px(8.))
+            .small()
+            .child(label("Loop"))
+            .child(grow().truncate().child(select::text(repeat.text)))
+            .child(div().flex_none().muted().child(format!("every {} · {when}", repeat.every)))
+            .child(small_button("loop-stop", "Stop", false).h(px(26.)).on_click(cx.listener(|s, _, _, _| s.loop_command("stop"))))
+            .into_any_element()
+    }
+
     /// The side question above the field.
     pub fn side_card(&mut self, side: Side, cx: &mut Context<Self>) -> AnyElement {
         let answer = side.answer.clone();

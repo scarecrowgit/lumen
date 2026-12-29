@@ -575,6 +575,9 @@ pub fn stop(core: &Arc<Core>, chat: &str) {
         if c.goal.take().is_some() {
             c.items.push(Item::Note { text: "Goal stopped".into() });
         }
+        if c.repeat.take().is_some() {
+            c.items.push(Item::Note { text: "Loop stopped".into() });
+        }
         // Dropping the senders answers every open question with "no".
         c.live.asks.clear();
         (c.live.conn.clone(), c.live.jobs.values().cloned().collect::<Vec<_>>(), std::mem::take(&mut c.live.subs))
@@ -882,6 +885,7 @@ fn trim(c: &mut Chat, n: usize, from: u32, fresh: bool) {
     c.items.truncate(n);
     c.turn = from.saturating_sub(1);
     c.goal.take_if(|g| g.since >= from);
+    c.repeat.take_if(|r| r.since >= from);
     c.context.retain(|s| s.label.strip_prefix("Turn ").and_then(|l| l.split(':').next()?.parse::<u32>().ok()).is_none_or(|t| t < from));
     c.turn_label = c.context.first().map(|s| s.label.clone()).unwrap_or_default();
     c.told_plan = !fresh && c.marks.iter().find(|m| m.turn >= from).is_some_and(|m| m.plan);

@@ -414,6 +414,21 @@ pub struct SessionView {
     pub side: Option<Side>,
     #[serde(default)]
     pub goal: Option<Goal>,
+    #[serde(default)]
+    pub repeat: Option<Repeat>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Repeat {
+    pub text: String,
+    /// As it was asked for: "5m".
+    pub every: String,
+    pub every_s: u64,
+    pub next_ms: u64,
+    pub until_ms: u64,
+    /// The turn it was set in: a rewind past it ends it.
+    pub since: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,6 +655,9 @@ pub enum Request {
     CloseSide { session: Option<String> },
     /// `/goal`: go on turn after turn until the condition is met. `None` ends it.
     Goal { session: Option<String>, condition: Option<String> },
+    /// `/loop 5m words`: send the words again and again while the chat is idle. An empty
+    /// `every` ends it.
+    Loop { session: Option<String>, every: String, text: String },
     Stop { session: String },
     StopJob { session: String, job: u32 },
     Answer { session: String, ask: u64, answer: Answer },

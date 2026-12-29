@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use lumend::{automations, core::Core, demo, server};
+use lumend::{automations, core::Core, demo, repeat, server};
 
 /// Block the signals before any thread exists, so that only [`goodbye`] receives them.
 fn hold_signals() -> libc::sigset_t {
@@ -69,6 +69,7 @@ fn main() -> anyhow::Result<()> {
         for n in 0u64.. {
             std::thread::sleep(Duration::from_secs(1));
             c.save();
+            repeat::tick(&c);
             if n % 2 == 0 {
                 c.refresh();
                 c.watch_servers();

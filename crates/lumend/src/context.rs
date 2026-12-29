@@ -268,6 +268,7 @@ pub fn view(st: &State, c: &Chat) -> SessionView {
         guards_off: guards(st, &c.project),
         side: st.sides.get(&c.id).cloned(),
         goal: c.goal.clone(),
+        repeat: c.repeat.clone(),
     }
 }
 

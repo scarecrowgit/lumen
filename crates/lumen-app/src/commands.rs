@@ -33,6 +33,7 @@ pub const COMMANDS: &[Command] = &[
     c("/plan", "[task]", "Plan before changing anything"),
     c("/btw", "<question>", "Ask on the side, without adding to the chat"),
     c("/goal", "<condition>", "Go on until it is met; clear ends it"),
+    c("/loop", "<interval> <text>", "Send it again and again; stop ends it"),
 ];
 
 /// "/goal all tests pass" → the command and "all tests pass". `None`: a message or a skill.
@@ -49,6 +50,7 @@ impl Shell {
             "/btw" if args.is_empty() => self.error = "Write the question after it: /btw what did we change?".into(),
             "/btw" => self.send(Request::Btw { session: self.some_session(), question: args.to_owned() }),
             "/goal" => self.goal_command(args, cx),
+            "/loop" => self.loop_command(args),
             "/plan" => {
                 let session = self.some_session();
                 self.list.scroll_to_end();

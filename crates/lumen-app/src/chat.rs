@@ -57,6 +57,7 @@ impl Shell {
         let runs = |s: &Shell| {
             s.session().is_some_and(|c| c.items.iter().any(|i| matches!(i, Item::Tool { state: RunState::Running, .. })))
                 || s.s.automations.iter().any(|a| a.runs.iter().any(|r| r.live))
+                || s.session().is_some_and(|c| c.repeat.is_some())
         };
         if self.ticking || !runs(self) {
             return;
@@ -575,6 +576,10 @@ impl Shell {
         if let Some(goal) = &s.goal {
             any = true;
             above = above.child(self.goal_row(goal.clone(), cx));
+        }
+        if let Some(repeat) = &s.repeat {
+            any = true;
+            above = above.child(self.loop_row(repeat.clone(), cx));
         }
         if let Some(side) = &s.side {
             any = true;
