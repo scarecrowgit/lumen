@@ -27,7 +27,8 @@ fn goodbye(core: &std::sync::Arc<Core>, set: libc::sigset_t) -> ! {
     for j in jobs {
         lumend::tools::kill(&j);
     }
-    // `session.end`, for the chats used since the start. It gets ten seconds, not for ever.
+    // `session.end`, for the chats used since the start. It gets four seconds: a window that
+    // replaces this daemon waits five.
     let ran: Vec<String> = core.with_quiet(|st| st.chats.values().filter(|c| c.live.begun).map(|c| c.id.clone()).collect());
     let (done, wait) = std::sync::mpsc::channel();
     let c = core.clone();
@@ -35,7 +36,7 @@ fn goodbye(core: &std::sync::Arc<Core>, set: libc::sigset_t) -> ! {
         ran.iter().for_each(|id| lumend::automations::session_end(&c, id));
         let _ = done.send(());
     });
-    let _ = wait.recv_timeout(Duration::from_secs(10));
+    let _ = wait.recv_timeout(Duration::from_secs(4));
     core.save();
     lumend::engine::end_leftovers();
     std::process::exit(0)

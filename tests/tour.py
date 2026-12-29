@@ -219,7 +219,7 @@ def old_daemon(s):
 
 def update(s):
     s.old.join(5); assert "quit" in s.asked, s.asked
-    s.link(); s.until("the new lumend", lambda x: x["protocol"] == 3); s.shot("u-open")
+    s.link(); s.until("the new lumend", lambda x: x["protocol"] == 4); s.shot("u-open")
 
 
 def quick(s):
