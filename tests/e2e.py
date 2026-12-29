@@ -650,7 +650,25 @@ def styles(l):
     assert "STYLE-TEXT" in g.asked[-1]["messages"][0]["content"], g.asked[-1]["messages"][0]
 
 
-SCENES = [(styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def memory_files(l):
+    """`.claude/CLAUDE.md`, `CLAUDE.local.md`, imports in a sentence, and comments left out."""
+    g, p = plain_folder(l, **{
+        ".claude/CLAUDE.md": "DOT-CLAUDE\n<!-- NOTE-FOR-PEOPLE -->\nSee @notes.md for more.\n```\n@secret-example.md\n```\n",
+        "CLAUDE.local.md": "LOCAL-NOTES\n", ".claude/notes.md": "IMPORTED-NOTES\n", ".claude/secret-example.md": "NOT-IMPORTED\n",
+        "sub/CLAUDE.local.md": "SUB-LOCAL\n",
+    })
+    say(l, "one"); system = g.asked[-1]["messages"][0]["content"]
+    assert all(x in system for x in ("DOT-CLAUDE", "LOCAL-NOTES", "IMPORTED-NOTES", "@secret-example.md")), system
+    assert not any(x in system for x in ("NOTE-FOR-PEOPLE", "NOT-IMPORTED", "SUB-LOCAL")) and system.index("DOT-CLAUDE") < system.index("LOCAL-NOTES"), system
+    lib = [i["path"] for i in l.state["library"]]
+    assert str(p / "sub/CLAUDE.local.md") in lib, lib
+    # AGENTS.md takes the place of the shared file, never of the user's own notes.
+    put(p, "AGENTS.md", "AGENTS-FILE\n"); l.until("noticed", lambda s: any(i["path"] == str(p / "AGENTS.md") for i in s["library"]), 8)
+    l.send("open_session", session=""); l.until("new", lambda s: s["session"]["id"] == ""); say(l, "two"); system = g.asked[-1]["messages"][0]["content"]
+    assert "AGENTS-FILE" in system and "LOCAL-NOTES" in system and "DOT-CLAUDE" not in system, system
+
+
+SCENES = [(memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

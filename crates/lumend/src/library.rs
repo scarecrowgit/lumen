@@ -114,24 +114,70 @@ fn read_fenced(p: &Path, fence: Option<&Path>) -> std::io::Result<String> {
     fs::read_to_string(real)
 }
 
-/// `@file` inside instructions is replaced by the file, a few levels deep.
+/// `@file` inside instructions brings the file in, a few levels deep: on a line of its own it
+/// stands for the file, inside a sentence the file follows the line. HTML comments on lines of
+/// their own are notes for people and are left out. Neither happens inside code.
 fn expand(text: &str, dir: &Path, depth: usize, fence: Option<&Path>) -> String {
     let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        if let Some(name) = line.trim().strip_prefix('@')
-            && depth > 0
-            && !name.is_empty()
-            && !name.contains(char::is_whitespace)
-            && let p = if name.starts_with("~/") { paths::untilde(name) } else { dir.join(name) }
-            && let Ok(t) = read_fenced(&p, fence)
-        {
-            out += &expand(&t, p.parent().unwrap_or(dir), depth - 1, fence);
-            out.push('\n');
-        } else {
-            out += line;
+    let (mut code, mut comment, mut at) = (false, false, 0);
+    let bring = |name: &str| {
+        let p = if name.starts_with("~/") { paths::untilde(name) } else { dir.join(name) };
+        let t = read_fenced(&p, fence).ok()?;
+        Some(expand(&t, p.parent().unwrap_or(dir), depth - 1, fence) + "\n")
+    };
+    for whole in text.split_inclusive('\n') {
+        at += whole.len();
+        let mut line = whole;
+        if comment {
+            let Some(i) = line.find("-->") else { continue };
+            (comment, line) = (false, &line[i + 3..]);
+            if line.trim().is_empty() {
+                continue;
+            }
         }
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            code = !code;
+        } else if !code && let Some(t) = t.strip_prefix("<!--") {
+            match t.find("-->") {
+                Some(i) if t[i + 3..].trim().is_empty() => continue,
+                Some(i) => line = &t[i + 3..],
+                // Left open for good, it is not a comment.
+                None if text[at..].contains("-->") => {
+                    comment = true;
+                    continue;
+                }
+                None => {}
+            }
+        } else if !code && depth > 0 {
+            if let Some(name) = line.trim().strip_prefix('@').filter(|n| !n.is_empty() && !n.contains(char::is_whitespace))
+                && let Some(t) = bring(name)
+            {
+                out += &t;
+                continue;
+            }
+            out += line;
+            for name in mentioned(line) {
+                if let Some(t) = bring(&name) {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out += &t;
+                }
+            }
+            continue;
+        }
+        out += line;
     }
     out
+}
+
+/// The `@names` within a sentence; `\ ` is a space in a name, and backticks keep it as text.
+fn mentioned(line: &str) -> Vec<String> {
+    let line = line.replace("\\ ", "\u{1}");
+    let plain = line.split('`').step_by(2);
+    let words = plain.flat_map(str::split_whitespace).filter_map(|w| w.strip_prefix('@'));
+    words.map(|w| w.trim_end_matches(['.', ',', ';', ':', ')', '!', '?']).replace('\u{1}', " ")).filter(|w| !w.is_empty()).collect()
 }
 
 fn sorted(dir: &Path) -> Vec<PathBuf> {
@@ -194,8 +240,8 @@ impl Loader<'_> {
                 let (f, body) = front(&text);
                 it.globs = f.get("paths").cloned().unwrap_or_default();
                 it.globs.extend(scope);
-                it.first = first_line(body);
                 it.full = expand(body, path.parent().unwrap(), 4, fence.as_deref());
+                it.first = first_line(&it.full);
                 it.tokens = tokens(&it.full);
                 it.active = it.on;
                 if it.globs.is_empty() && text.lines().count() > 200 {
@@ -211,16 +257,30 @@ impl Loader<'_> {
         self.lib.items.push(it);
     }
 
-    /// Both files in one folder: `AGENTS.md` wins and the other one is reported.
+    /// The files of one folder. `AGENTS.md` wins over `CLAUDE.md` and `.claude/CLAUDE.md`, and they
+    /// are reported; `CLAUDE.local.md`, the user's own notes, comes after either.
     fn agents(&mut self, dir: &Path, place: Place, scope: Option<String>) {
-        let (a, c) = (dir.join("AGENTS.md"), dir.join("CLAUDE.md"));
+        let a = dir.join("AGENTS.md");
+        // The personal folder is Lumen's own: nothing of Claude Code's is looked for in it.
+        let mut others: Vec<PathBuf> = match place {
+            Place::Project => vec![dir.join("CLAUDE.md"), dir.join(".claude/CLAUDE.md")],
+            _ => vec![],
+        };
+        others.retain(|c| c.exists() && fs::canonicalize(c).ok() != fs::canonicalize(&a).ok());
         if a.exists() {
-            self.instruction(&a, place, "", scope, true);
-            if c.exists() && fs::canonicalize(&c).ok() != fs::canonicalize(&a).ok() {
-                self.lib.skipped.push((c, "CLAUDE.md skipped, AGENTS.md is used here".into()));
+            self.instruction(&a, place, "", scope.clone(), true);
+            for c in others {
+                let name = c.strip_prefix(dir).unwrap_or(&c).display().to_string();
+                self.lib.skipped.push((c, format!("{name} skipped, AGENTS.md is used here")));
             }
-        } else if c.exists() {
-            self.instruction(&c, place, "", scope, true);
+        } else {
+            for c in others {
+                self.instruction(&c, place, "", scope.clone(), true);
+            }
+        }
+        let local = dir.join("CLAUDE.local.md");
+        if place == Place::Project && local.exists() {
+            self.instruction(&local, place, "", scope, true);
         }
     }
 
@@ -632,7 +692,7 @@ fn nested(dir: &Path, base: &Path, depth: usize, out: &mut Vec<(PathBuf, String)
         if !p.is_dir() || p.is_symlink() || name.starts_with('.') || matches!(&*name, "node_modules" | "target" | "dist" | "vendor") {
             continue;
         }
-        if p.join("AGENTS.md").exists() || p.join("CLAUDE.md").exists() {
+        if ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"].iter().any(|f| p.join(f).exists()) {
             out.push((p.clone(), format!("{}/**", p.strip_prefix(base).unwrap_or(&p).display())));
         }
         if depth > 0 {
@@ -844,6 +904,20 @@ mod tests {
         assert_eq!(f["paths"], ["a/**", "b"]);
         assert_eq!(f["description"], ["one two"]);
         assert_eq!(front("no front").1, "no front");
+    }
+
+    #[test]
+    fn imports_and_comments_leave_code_alone() {
+        let d = std::env::temp_dir().join(format!("lumen-mem-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a.md"), "A").unwrap();
+        fs::write(d.join("b c.md"), "BC").unwrap();
+        let e = |t: &str| expand(t, &d, 4, None);
+        assert_eq!(e("@a.md\n"), "A\n");
+        assert_eq!(e("See @a.md, and @b\\ c.md."), "See @a.md, and @b\\ c.md.\nA\nBC\n");
+        assert_eq!(e("`@a.md` @nothing\n```\n@a.md\n<!-- kept -->\n```\n"), "`@a.md` @nothing\n```\n@a.md\n<!-- kept -->\n```\n");
+        assert_eq!(e("x\n<!-- one -->\n<!--\ntwo\n--> after\n<!-- end --> tail\ny <!-- inline -->\n<!-- open\n"), "x\n after\n tail\ny <!-- inline -->\n<!-- open\n");
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
