@@ -65,7 +65,7 @@ impl Shell {
                             s.open_chat("", w, cx);
                         }))),
                 );
-                for c in self.s.sessions.iter().filter(|c| c.project == p.path).take(40) {
+                for c in crate::chats::listed(&self.s.sessions, &p.path).into_iter().take(40) {
                     let on = self.page == Page::Chat && c.id == self.session_id();
                     let id = c.id.clone();
                     let word = match c.status {
@@ -75,15 +75,24 @@ impl Shell {
                         Status::Idle => "",
                     };
                     let light = self.glide(format!("nav-{}", c.id), if on { 1. } else { 0. }, 160);
-                    chats = chats.child(motion::enter(
-                        SharedString::from(format!("chat-in-{}", c.id)),
-                        nav(SharedString::from(format!("chat-{}", c.id)), on, light, 34.)
+                    let renaming = self.renaming.as_ref().filter(|r| r.chat == c.id).map(|r| r.text.clone());
+                    let group = SharedString::from(format!("row-{}", c.id));
+                    let (right, more) = (c.id.clone(), c.id.clone());
+                    let row = nav(SharedString::from(format!("chat-{}", c.id)), on, light, 34.).group(group.clone()).pr(px(4.));
+                    // While its name is typed, a click in it must not open the chat.
+                    let row = match renaming {
+                        Some(text) => row.child(grow().strong().child(text)),
+                        None => row
                             .child(grow().truncate().child(if c.title.is_empty() { "New chat".to_owned() } else { c.title.clone() }))
                             .when(!word.is_empty(), |d| d.child(div().small().subtle().child(word)))
+                            .child(quiet_icon(SharedString::from(format!("more-{}", c.id)), "more", "Rename, pin, archive, delete", group).on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                s.open_chat_menu(more.clone(), e.position(), cx);
+                            })))
+                            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |s, e: &gpui::MouseDownEvent, _, cx| s.open_chat_menu(right.clone(), e.position, cx)))
                             .on_click(cx.listener(move |s, _, w, cx| s.open_chat(&id, w, cx))),
-                        0.,
-                        -6.,
-                    ));
+                    };
+                    chats = chats.child(motion::enter(SharedString::from(format!("chat-in-{}", c.id)), row, 0., -6.));
                 }
             }
             if !self.s.projects.is_empty() {

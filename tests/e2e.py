@@ -973,6 +973,37 @@ def suggestion(l):
 
 
 SCENES = [suggestion, unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+SCENES += [chats]
+def meta(l, id): return next((c for c in l.state["sessions"] if c["id"] == id), None)
+
+
+def chats(l):
+    """A chat is renamed, pinned, archived, and deleted for good, also while it works."""
+    l.ready()
+    one = turns(l, "hello one"); l.send("open_session", session=""); l.until("new", lambda s: not s["session"]["id"]); two = turns(l, "hello two")
+    change = lambda id, **c: l.send("manage_chat", session=id, change=c)
+    change(one, do="rename", title="  The\nfirst  one "); l.until("renamed", lambda s: meta(l, one)["title"] == "The first one")
+    change(one, do="rename", title="   "); l.told("needs a name")
+    # A name given by hand outlives taking back the first message.
+    l.send("rewind", session=one, item=0, files=False, text=None); l.send("open_session", session=one); l.until("empty", lambda s: s["session"]["id"] == one and not s["session"]["items"]); assert meta(l, one)["title"] == "The first one"
+    change(one, do="pin", on=True); change(one, do="archive", on=True); l.until("away", lambda s: meta(l, one)["pinned"] and meta(l, one)["archived"])
+    # Saying something in it brings it back.
+    turns(l, "hello again", id=one); assert not meta(l, one)["archived"] and meta(l, one)["pinned"]
+    # Deleted while a command runs: it stops, its files go, the other chat stays.
+    l.send("send", session=two, text="Run something slow", now=False); l.send("open_session", session=two)
+    a = l.until("asked or running", lambda s: s["session"]["id"] == two and next((i for i in s["session"]["items"] if i["item"] in ("ask", "tool")), None))
+    if a["item"] == "ask": l.answer(a); l.until("running", lambda s: s["session"]["status"] == "working")
+    time.sleep(0.5)
+    data = l.home / "data"; mine = data / "chats" / f"{two}.json"; l.until("saved", lambda s: mine.exists())
+    saved = json.loads(mine.read_text()); sids = saved["sessions"] or [saved["jcode"]]; of = lambda: [p for s in sids if s for p in (data / "jcode").rglob(s + "*")]
+    assert sids and of(), (sids, saved["jcode"])
+    change(two, do="delete"); l.until("gone", lambda s: not meta(l, two) and s["session"]["id"] == "")
+    time.sleep(2.5); assert not mine.exists() and not of(), of(); assert meta(l, one) and (data / "chats" / f"{one}.json").exists()
+    l.send("send", session=two, text="hello", now=False); l.told("The chat is gone")
+    l.p.terminate(); l.p.wait(8); l.start(); l.until("again", lambda s: s["connection"]["state"]["state"] == "connected")
+    assert not meta(l, two) and not mine.exists() and meta(l, one)["title"] == "The first one" and meta(l, one)["pinned"]
+
+
 
 
 def play(scene):

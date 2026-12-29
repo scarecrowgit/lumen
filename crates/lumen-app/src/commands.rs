@@ -35,6 +35,7 @@ pub const COMMANDS: &[Command] = &[
     c("/btw", "<question>", "Ask on the side, without adding to the chat"),
     c("/goal", "<condition>", "Go on until it is met; clear ends it"),
     c("/loop", "<interval> <text>", "Send it again and again; stop ends it"),
+    c("/rename", "<name>", "Name this chat"),
 ];
 
 /// "/goal all tests pass" → the command and "all tests pass". `None`: a message or a skill.
@@ -57,6 +58,8 @@ impl Shell {
                 self.list.scroll_to_end();
                 self.send(Request::Plan { session, text: args.to_owned() });
             }
+            "/rename" if !session.is_empty() && !args.is_empty() => self.manage(session, ChatChange::Rename { title: args.to_owned() }),
+            "/rename" if !session.is_empty() => self.rename_in_place(session, window, cx),
             "/compact" if !session.is_empty() => self.send(Request::Compact { session }),
             "/branch" if !session.is_empty() => self.send(Request::Branch { session, item: None }),
             "/rewind" if !session.is_empty() => {

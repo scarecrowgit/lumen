@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use lumen_proto::*;
 
-use crate::{automations, core::Core, turn};
+use crate::{automations, core::Core, manage, turn};
 
 #[derive(Default)]
 struct View {
@@ -217,6 +217,7 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
                 Some(s) => s,
                 None => new_chat(core, view, &text)?,
             };
+            manage::wake(core, &id);
             turn::send(core, &id, &text, now)
         }
         Request::Plan { session, text } => {
@@ -319,6 +320,7 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
         }
         Request::UndoFile { session, path } => core.undo(&session, Some(&path)),
         Request::UndoTurn { session } => core.undo(&session, None),
+        Request::ManageChat { session, change } => manage::change(core, &session, change),
         Request::Toggle { key, on } => core.toggle(&key, on),
         Request::ApproveExtension { path } => core.approve_extension(&path),
         Request::NewExtension { name } => core.new_extension(&name).map(drop),

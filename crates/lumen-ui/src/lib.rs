@@ -25,7 +25,7 @@ macro_rules! icons {
 static ICONS: &[(&str, &[u8])] = icons![
     "logo", "search", "chat", "automations", "instructions", "extensions", "settings", "plus", "changes", "context", "chevron",
     "down", "close", "back", "send", "wide", "star", "starred", "show", "hide", "fork", "rewind", "edit",
-    "copy", "check"
+    "copy", "check", "more"
 ];
 
 pub struct Assets;

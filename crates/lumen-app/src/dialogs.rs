@@ -31,7 +31,7 @@ pub fn child_of<T: PartialEq>(groups: &[T], at: usize) -> usize {
     if at == 0 { 0 } else { at + groups.iter().take(at + 1).enumerate().filter(|(i, g)| *i == 0 || groups[i - 1] != **g).count() }
 }
 
-fn dialog(id: &'static str, width: f32, top: f32, body: impl IntoElement) -> AnyElement {
+pub fn dialog(id: &'static str, width: f32, top: f32, body: impl IntoElement) -> AnyElement {
     let body = motion::enter(id, col().relative().min_h_0().child(select::Field("dialog")).child(body), 0., 10.);
     div().absolute().inset_0().flex().justify_center().items_start().pt(px(top)).px(px(20.)).pb(px(40.)).child(col().occlude().w(px(width)).max_h_full().bg(surface_1()).border_1().border_color(line_2()).rounded(px(14.)).child(body)).into_any_element()
 }

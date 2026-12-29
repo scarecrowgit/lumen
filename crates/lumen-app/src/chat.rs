@@ -634,6 +634,13 @@ impl Shell {
                     .child(quiet_icon(("next-drop", n), "close", "Remove", group).on_click(cx.listener(move |s, _, _, _| { s.unqueue(n); }))),
             );
         }
+        if self.meta(&s.id).is_some_and(|m| m.archived) {
+            any = true;
+            let session = s.id.clone();
+            above = above.child(row().px(px(4.)).gap(px(12.)).child(grow().small().muted().child("This chat is archived.")).child(
+                small_button("unarchive", "Bring back", false).on_click(cx.listener(move |s, _, _, _| s.manage(session.clone(), ChatChange::Archive { on: false }))),
+            ));
+        }
         if !s.rewound.is_empty() {
             any = true;
             let session = s.id.clone();

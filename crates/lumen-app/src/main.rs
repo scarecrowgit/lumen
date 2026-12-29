@@ -4,6 +4,7 @@
 mod automation;
 mod cards;
 mod chat;
+mod chats;
 mod cli;
 mod commands;
 mod dialogs;

@@ -92,6 +92,12 @@ pub struct Used {
 pub struct Chat {
     pub id: String,
     pub title: String,
+    /// The user named it: nothing takes the name away.
+    pub renamed: bool,
+    pub pinned: bool,
+    pub archived: bool,
+    /// Every jcode session this chat has had, so that deleting it can take them along.
+    pub sessions: Vec<String>,
     pub project: String,
     pub mode: Mode,
     pub model: String,
@@ -219,6 +225,8 @@ pub struct Core {
     /// One reading of the files at a time. Without it a slow reading that began before
     /// "Trust folder" could put the old answer back over the new one.
     pub reading: Mutex<()>,
+    /// Held while chats are written, so that a chat deleted meanwhile is not written back.
+    pub saving: Mutex<()>,
     /// The scripted model of the demo: (address, key).
     pub scripted: Option<(String, String)>,
 }
@@ -364,7 +372,7 @@ impl Core {
             ..Default::default()
         };
         st.sandbox = crate::sandbox::check();
-        let core = Arc::new(Core { st: Mutex::new(st), engine: Mutex::new(None), tick: Mutex::new(0), changed: Condvar::new(), reading: Mutex::new(()), scripted });
+        let core = Arc::new(Core { st: Mutex::new(st), engine: Mutex::new(None), tick: Mutex::new(0), changed: Condvar::new(), reading: Mutex::new(()), saving: Mutex::new(()), scripted });
         core.refresh();
         Ok(core)
     }
@@ -405,6 +413,7 @@ impl Core {
 
     /// Write chats that changed. Text is made under the lock, files are written after it.
     pub fn save(&self) {
+        let _one = self.saving.lock().unwrap();
         let (chats, runs, state) = {
             let mut st = self.st.lock().unwrap();
             let chats: Vec<_> = st
@@ -413,6 +422,9 @@ impl Core {
                 .filter(|c| c.live.dirty)
                 .filter_map(|c| {
                     c.live.dirty = false;
+                    if !c.jcode.is_empty() && !c.sessions.contains(&c.jcode) {
+                        c.sessions.push(c.jcode.clone());
+                    }
                     Some((c.id.clone(), serde_json::to_vec(c).ok()?))
                 })
                 .collect();
@@ -821,7 +833,7 @@ impl Core {
             project: project.to_owned(),
             sessions: sessions
                 .iter()
-                .map(|c| SessionMeta { id: c.id.clone(), title: c.title.clone(), project: c.project.clone(), status: c.status })
+                .map(|c| SessionMeta { id: c.id.clone(), title: c.title.clone(), project: c.project.clone(), status: c.status, pinned: c.pinned, archived: c.archived, updated_ms: c.updated_ms })
                 .collect(),
             session,
             library: lib.map(|l| l.items.clone()).unwrap_or_default(),

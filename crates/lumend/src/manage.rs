@@ -1,0 +1,142 @@
+//! A chat as a whole: its name, its place in the list, and its end.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::{Context, Result, bail};
+use lumen_proto::*;
+
+use crate::{
+    core::{Chat, Core},
+    engine::Conn,
+    tools,
+};
+
+pub fn change(core: &Arc<Core>, chat: &str, change: ChatChange) -> Result<()> {
+    match change {
+        ChatChange::Rename { title } => {
+            let title = name_from(&title);
+            if title.is_empty() {
+                bail!("A chat needs a name");
+            }
+            edit(core, chat, |c| {
+                (c.title, c.renamed) = (title.clone(), true);
+                // Undoing a rewind must not bring the old name back.
+                if let Some(p) = &mut c.past {
+                    p.title = title.clone();
+                }
+            })
+        }
+        ChatChange::Pin { on } => edit(core, chat, |c| c.pinned = on),
+        ChatChange::Archive { on } => edit(core, chat, |c| c.archived = on),
+        ChatChange::Delete => delete(core, chat),
+    }
+}
+
+/// Something is said in an archived chat: it is wanted again.
+pub fn wake(core: &Core, chat: &str) {
+    if core.st.lock().unwrap().chats.get(chat).is_some_and(|c| c.archived) {
+        let _ = edit(core, chat, |c| c.archived = false);
+    }
+}
+
+/// One line, not too long.
+fn name_from(t: &str) -> String {
+    t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect()
+}
+
+/// Unlike [`Core::chat`] this is not something happening in the chat: its time stays.
+fn edit(core: &Core, chat: &str, f: impl FnOnce(&mut Chat)) -> Result<()> {
+    core.with(|st| {
+        let c = st.chats.get_mut(chat)?;
+        c.live.dirty = true;
+        f(c);
+        Some(())
+    })
+    .context("The chat is gone")?;
+    core.save();
+    Ok(())
+}
+
+/// Stop what runs, forget the chat, remove its own files. Nothing outside Lumen's data folder.
+fn delete(core: &Arc<Core>, chat: &str) -> Result<()> {
+    // So that `save` cannot have the chat in hand and write it back.
+    let writing = core.saving.lock().unwrap();
+    let mut c = core.with(|st| st.chats.remove(chat)).context("The chat is gone")?;
+    let data = paths::data();
+    let _ = fs::remove_file(data.join("chats").join(format!("{}.json", c.id)));
+    drop(writing);
+    let jobs: Vec<_> = c.live.jobs.values().cloned().collect();
+    jobs.iter().for_each(|j| tools::kill(j));
+    // Dropping the senders answers every open question with "no".
+    c.live.asks.clear();
+    for conn in std::mem::take(&mut c.live.subs).into_iter().chain(c.live.conn.take()) {
+        let _ = conn.cancel();
+        conn.close();
+    }
+    let past = c.past.take();
+    if let Some(conn) = past.as_ref().and_then(|p| p.conn.as_ref()) {
+        Conn::close(conn);
+    }
+    // What its commands wrote.
+    let rows = c.items.iter().chain(past.iter().flat_map(|p| &p.items)).filter_map(|i| match i {
+        Item::Tool { id, .. } => Some(*id),
+        _ => None,
+    });
+    for f in rows.map(|id| data.join("out").join(format!("{id}.txt"))).chain(jobs.iter().map(|j| j.out.clone())) {
+        if f.starts_with(data.join("out")) {
+            let _ = fs::remove_file(f);
+        }
+    }
+    let mut sessions = c.sessions;
+    sessions.extend([c.jcode].into_iter().chain(past.map(|p| p.jcode)));
+    let root = data.join("jcode");
+    forget_sessions(&root, &sessions);
+    // The engine writes a session down once more when it notices that the turn was cut.
+    std::thread::spawn(move || {
+        for wait in [500, 1500, 5000] {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            forget_sessions(&root, &sessions);
+        }
+    });
+    Ok(())
+}
+
+/// The engine's own record of a chat: files and folders named after one of its sessions.
+fn forget_sessions(root: &Path, sessions: &[String]) {
+    let mine = |name: &str| sessions.iter().any(|s| s.len() > 8 && name.strip_prefix(s.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));
+    let mut todo: Vec<(PathBuf, usize)> = vec![(root.to_owned(), 5)];
+    while let Some((dir, depth)) = todo.pop() {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (Ok(kind), name) = (e.file_type(), e.file_name().to_string_lossy().into_owned()) else { continue };
+            // Never through a link.
+            if mine(&name) {
+                let _ = if kind.is_dir() { fs::remove_dir_all(e.path()) } else { fs::remove_file(e.path()) };
+            } else if kind.is_dir() && depth > 0 {
+                todo.push((e.path(), depth - 1));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_files_of_the_chats_own_sessions_go() {
+        let d = std::env::temp_dir().join(format!("lumen-manage-{}", std::process::id()));
+        fs::create_dir_all(d.join("sessions/session_abc_123456_dir")).unwrap();
+        let put = |f: &str| fs::write(d.join("sessions").join(f), "x").unwrap();
+        ["session_abc_123456.json", "session_abc_123456.journal.jsonl", "session_abc_1234567.json", "other.json"].map(put);
+        forget_sessions(&d, &["session_abc_123456".into(), String::new()]);
+        let mut left: Vec<String> = fs::read_dir(d.join("sessions")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let _ = fs::remove_dir_all(&d);
+        assert_eq!(left, ["other.json", "session_abc_1234567.json", "session_abc_123456_dir"]);
+        assert_eq!(name_from("  a\n  name "), "a name");
+    }
+}

@@ -916,7 +916,7 @@ fn trim(c: &mut Chat, n: usize, from: u32, fresh: bool) {
         // Not known what it had by then: rules and skills are sent again when needed.
         c.loaded.clear();
     }
-    if n == 0 {
+    if n == 0 && !c.renamed {
         c.title.clear();
     }
 }

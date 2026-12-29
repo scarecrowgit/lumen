@@ -50,6 +50,8 @@ pub enum Menu {
     Folder,
     Pick(&'static str),
     AddStep(usize),
+    /// What can be done with a chat of the list.
+    Chat,
 }
 
 pub struct Shell {
@@ -86,6 +88,12 @@ pub struct Shell {
     pub not_loaded: bool,
     pub wide: bool,
     pub change: usize,
+
+    /// The chat the menu of the list is about, and where it opened.
+    pub chat_menu: (String, gpui::Point<gpui::Pixels>),
+    pub renaming: Option<crate::chats::Renaming>,
+    /// The chat whose deletion waits for a yes.
+    pub deleting: Option<String>,
 
     pub command: Option<Entity<Editor>>,
     pub command_at: usize,
@@ -203,6 +211,9 @@ impl Shell {
             not_loaded: false,
             wide: false,
             change: 0,
+            chat_menu: Default::default(),
+            renaming: None,
+            deleting: None,
             command: None,
             command_at: 0,
             command_scroll: Default::default(),
@@ -587,7 +598,7 @@ impl Shell {
         self.escape(cx);
     }
     pub fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
+        if self.deleting.take().is_some() || self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
         } else if !self.error.is_empty() {
             self.error.clear();
         } else if self.page == Page::Chat && self.panel != Panel::None {
@@ -701,7 +712,9 @@ impl Render for Shell {
         let trust = self.trust_dialog(cx).map(|d| motion::enter("trust-in", div().absolute().inset_0().child(d), 0., 0.));
         let command = if trust.is_some() { None } else { self.command_menu(cx) }.map(|d| motion::enter("command-in", div().absolute().inset_0().child(d), 0., 0.));
         select::area("page");
-        let behind = trust.is_some() || command.is_some();
+        let delete = if trust.is_some() { None } else { self.delete_dialog(cx) }.map(|d| motion::enter("delete-in", div().absolute().inset_0().child(d), 0., 0.));
+        let behind = trust.is_some() || command.is_some() || delete.is_some();
+        let chat_menu = self.chat_menu_popup(window, cx);
         let page = match self.page {
             Page::Chat => self.chat(window, cx).into_any_element(),
             Page::Automations => self.automations(cx).into_any_element(),
@@ -729,12 +742,14 @@ impl Render for Shell {
         )
         .when(behind, |d| {
             d.child(div().id("behind").absolute().inset_0().occlude().on_click(cx.listener(|s, _, _, cx| {
-                s.command = None;
+                (s.command, s.deleting) = (None, None);
                 cx.notify();
             })))
         })
         .children(trust)
         .children(command)
+        .children(delete)
+        .children(chat_menu)
         .children(self.error_bar(cx))
         .child(select::Tracker)
     }

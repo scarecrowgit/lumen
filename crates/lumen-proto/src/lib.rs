@@ -242,6 +242,26 @@ pub struct SessionMeta {
     pub title: String,
     pub project: String,
     pub status: Status,
+    /// Stands on top of its folder.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Out of the list; search still finds it.
+    #[serde(default)]
+    pub archived: bool,
+    /// When something last happened in it, Unix milliseconds.
+    #[serde(default)]
+    pub updated_ms: u64,
+}
+
+/// What the user does with a chat as a whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum ChatChange {
+    Rename { title: String },
+    Pin { on: bool },
+    Archive { on: bool },
+    /// For good, with its files in Lumen's data folder.
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -695,6 +715,7 @@ pub enum Request {
     UndoRewind { session: String },
     UndoFile { session: String, path: String },
     UndoTurn { session: String },
+    ManageChat { session: String, change: ChatChange },
     /// Switch an instruction, skill, extension part or server on or off.
     Toggle { key: String, on: bool },
     ApproveExtension { path: String },
