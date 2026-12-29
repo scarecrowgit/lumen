@@ -530,10 +530,13 @@ def turns(s):
     s.key("BackSpace"); field("/goal clear"); field("/loop stop"); s.until("cleared", lambda x: not x["session"]["goal"] and not x["session"]["repeat"])
     s.until("done", lambda x: quiet(x) and not x["session"]["queue"], 60)
     s.click(530, 853); time.sleep(0.4); s.shot("t-modes"); s.key("Escape")
+    # The suggestion is the field's hint, and Tab takes it.
+    s.send("set_suggest", on=True); field("hello again"); s.until("a suggestion", lambda x: x["session"]["suggestion"] and quiet(x)); time.sleep(0.4); s.shot("t-suggest")
+    s.click(700, 830); s.key("Tab"); s.key("a", "ctrl"); s.key("c", "ctrl"); assert s.tool("wl-paste", "-n").stdout == "Run the tests again.", s.tool("wl-paste", "-n").stdout
 
 
 # Buttons of the cards, as the pictures of `turns` show them.
-PLAN_ASK, FIRST, SECOND, SEND = (700, 600), (500, 500), (500, 546), (490, 600)
+PLAN_ASK, FIRST, SECOND, SEND = (712, 627), (840, 526), (840, 572), (534, 627)
 
 
 FLOWS = {"turns": (turns, {}), "taught": (taught, {}), "drafts": (drafts, {}), "asking": (asking, {}), "rules": (rules, {}), "far": (far, {}), "heavy": (heavy, {"before": seed_heavy}), "gone": (gone, {}), "back": (back, {}), "small": (small, {"w": 760}), "untrusted": (untrusted, {}), "address": (address, {"args": ()}), "menus": (menus, {}), "copying": (copying, {}), "moving": (moving, {"LUMEN_REDUCED_MOTION": "0", "LUMEN_DEMO_PACE": "1"}), "models": (models, {}), "update": (update, {"before": old_daemon}), "quick": (quick, {}), "folder": (folder, {"before": portal, "args": ()}), "no_portal": (no_portal, {"args": ()}), "typing": (typing, {}), "long": (long, {"before": seed_long}), "start": (start, {}), "story": (story, {}), "library": (library, {}), "autos": (autos, {}), "narrow": (narrow, {"w": 760})}
