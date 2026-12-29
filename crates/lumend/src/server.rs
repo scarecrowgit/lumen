@@ -239,6 +239,17 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             };
             crate::shell::run(core, &id, &command)
         }
+        Request::Btw { session, question } => {
+            let project = view.lock().unwrap().project.clone();
+            crate::side::btw(core, session.filter(|s| !s.is_empty()), &project, &question);
+            Ok(())
+        }
+        Request::CloseSide { session } => {
+            let project = view.lock().unwrap().project.clone();
+            let key = session.filter(|s| !s.is_empty()).unwrap_or(project);
+            core.with(|st| drop(st.sides.remove(&key)));
+            Ok(())
+        }
         Request::Stop { session } => {
             turn::stop(core, &session);
             Ok(())

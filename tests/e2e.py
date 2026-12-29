@@ -847,7 +847,39 @@ def bang(l):
     assert "mark-42" in json.dumps(last()) and "and now" not in json.dumps(g.asked[-1]["messages"]), last()
 
 
-SCENES = [(bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def btw(l):
+    """A side question sees the conversation, has no tools, and leaves the chat as it was."""
+    from gateway import Gateway, model
+    g = Gateway(list=lambda: [model("m/one", context_length=100000)]); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    answered = lambda q: l.until("the answer", lambda s: s["session"]["side"] and s["session"]["side"]["question"] == q and s["session"]["side"]["done"] and s["session"]["side"], 40)
+    # Before anything was said.
+    l.send("btw", session=None, question="early"); a = answered("early"); assert a["answer"].startswith("m/one") and not a["error"] and not g.asked[-1].get("tools") and not l.state["sessions"], (a, g.asked[-1].get("tools"))
+    id = turns(l, "remember the word zebra"); items = l.state["session"]["items"]
+    l.send("btw", session=id, question="which word?"); a = answered("which word?"); q = g.asked[-1]
+    assert a["answer"].startswith("m/one") and not q.get("tools") and "zebra" in json.dumps(q["messages"]) and "which word?" in since(g), q
+    assert l.state["session"]["items"] == items, "the chat is as it was"
+    l.send("close_side", session=id); l.until("closed", lambda s: not s["session"]["side"])
+    turns(l, "next", id=id); t = json.dumps(g.asked[-1]["messages"]); assert "which word?" not in t and g.asked[-1]["tools"], t
+    # Without a connection to jcode, after a restart.
+    l.p.terminate(); l.p.wait(8); l.start(); l.until("again", lambda s: s["connection"]["state"]["state"] == "connected"); l.send("open_session", session=id); l.until("the chat", lambda s: s["session"] and s["session"]["id"] == id)
+    l.send("btw", session=id, question="still?"); a = answered("still?"); assert "zebra" in json.dumps(g.asked[-1]["messages"]), a
+    turns(l, "and after", id=id); assert "zebra" in json.dumps(g.asked[-1]["messages"])
+
+
+def btw_busy(l):
+    """Asked while a turn runs: answered, and the turn goes on."""
+    l.ready(); l.send("set_default_mode", mode="work-in-folder")
+    l.send("send", session=None, text="Run something slow", now=False)
+    l.until("it runs", lambda s: any(i["item"] == "tool" and "step 1" in json.dumps(i["detail"]) for i in s["session"]["items"]))
+    id = l.state["session"]["id"]
+    l.send("btw", session=id, question="what now?")
+    a = l.until("the answer", lambda s: s["session"]["side"] and s["session"]["side"]["done"] and s["session"]["side"], 40)
+    assert not a["error"] and a["answer"] and l.state["session"]["status"] == "working", (a, l.show())
+    s = l.idle(); assert "has ended" in s["items"][-1]["text"] and "what now?" not in json.dumps(s["items"]), l.show()
+
+
+SCENES = [btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

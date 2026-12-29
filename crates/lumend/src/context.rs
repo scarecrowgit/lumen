@@ -266,6 +266,7 @@ pub fn view(st: &State, c: &Chat) -> SessionView {
         edited: c.edits.iter().map(|e| (rel(&c.project, &e.path), e.turn)).collect(),
         rewound: c.past.as_ref().map(|p| p.note.clone()).unwrap_or_default(),
         guards_off: guards(st, &c.project),
+        side: st.sides.get(&c.id).cloned(),
     }
 }
 
@@ -280,6 +281,7 @@ pub fn fresh(st: &State, project: &str) -> SessionView {
         effort: st.conn.effort.clone(),
         context: vec![account(st, lib, project, None)],
         guards_off: guards(st, project),
+        side: st.sides.get(project).cloned(),
         ..Default::default()
     }
 }

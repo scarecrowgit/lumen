@@ -572,6 +572,10 @@ impl Shell {
                 row().px(px(4.)).gap(px(5.)).small().text_color(ink()).child(link(("off", n), name.clone()).strong().on_click(cx.listener(move |s, _, _, cx| s.open_automation(&path, cx)))).child(format!("is not active. {why}")),
             );
         }
+        if let Some(side) = &s.side {
+            any = true;
+            above = above.child(self.side_card(side.clone(), cx));
+        }
         for q in &s.queue {
             any = true;
             above = above.child(row().px(px(4.)).gap(px(8.)).small().muted().child(label("Next")).child(grow().truncate().child(select::text(q.clone()))));

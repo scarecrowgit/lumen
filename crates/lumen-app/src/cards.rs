@@ -172,6 +172,44 @@ impl Shell {
         }
     }
 
+    /// The side question above the field.
+    pub fn side_card(&mut self, side: Side, cx: &mut Context<Self>) -> AnyElement {
+        let answer = side.answer.clone();
+        let question = side.question.clone();
+        card()
+            .p(px(14.))
+            .gap(px(8.))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(label("By the way"))
+                    .child(grow().small().muted().truncate().child(select::text(side.question)))
+                    .child(icon_button("side-close", "close", false).on_click(cx.listener(|s, _, _, _| s.close_side()))),
+            )
+            .when(!side.answer.is_empty(), |d| d.child(div().id("side-answer").max_h(px(260.)).overflow_y_scroll().child(markdown::view(&side.answer))))
+            .when(!side.error.is_empty(), |d| d.child(div().small().strong().child(select::text(side.error))))
+            .when(!side.done, |d| d.child(motion::working("side", div().small().child("Thinking…"))))
+            .when(side.done, |d| {
+                d.child(
+                    row()
+                        .gap(px(8.))
+                        .when(!answer.is_empty(), |d| {
+                            d.child(small_button("side-copy", "Copy", false).on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer.clone())))))
+                        })
+                        .child(small_button("side-ask", "Ask in the chat", false).on_click(cx.listener(move |s, _, _, _| {
+                            s.answer_with(question.clone());
+                            s.close_side();
+                        }))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn close_side(&mut self) {
+        let session = self.some_session();
+        self.send(Request::CloseSide { session });
+    }
+
     pub fn plan_card(&mut self, n: usize, text: String, cx: &mut Context<Self>) -> AnyElement {
         card()
             .child(label("Plan"))

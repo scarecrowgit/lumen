@@ -188,6 +188,8 @@ pub struct State {
     /// Automation file → its last text without errors.
     pub good: BTreeMap<String, String>,
     pub servers: BTreeMap<(String, String), Slot>,
+    /// Side questions: by chat, or by folder on the new-chat screen.
+    pub sides: HashMap<String, Side>,
     pub next: u64,
 }
 

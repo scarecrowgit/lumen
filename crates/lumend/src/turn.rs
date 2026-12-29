@@ -669,6 +669,29 @@ fn other_model(core: &Core, chat: &str, conn: &Conn, wanted: &str) -> Result<()>
     Ok(())
 }
 
+/// A copy of the chat's jcode session as it is now, also in the middle of a turn. `None`: the
+/// chat has none yet.
+pub(crate) fn copy_session(core: &Arc<Core>, chat: &str) -> Result<Option<String>> {
+    let gone = "The chat is gone";
+    for _ in 0..50 {
+        let (sid, conn) = core.chat(chat, |c| (c.jcode.clone(), c.live.conn.clone())).context(gone)?;
+        if sid.is_empty() {
+            return Ok(None);
+        }
+        if let Some(conn) = conn {
+            return conn.fork().map(Some);
+        }
+        // No connection: open the chat's own, and hold it so that no turn opens a second one.
+        if let Ok(project) = hold(core, chat, |c| Some(c.project.clone())) {
+            let r = connection(core, chat, &project).and_then(|c| c.fork());
+            release(core, chat);
+            return r.map(Some);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    bail!("The chat is busy. Ask again in a moment.")
+}
+
 pub fn compact(core: &Arc<Core>, chat: &str) -> Result<()> {
     let project = core
         .chat(chat, |c| {

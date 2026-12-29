@@ -410,6 +410,18 @@ pub struct SessionView {
     pub rewound: String,
     /// Checks that should guard this chat but cannot: (name, path, why).
     pub guards_off: Vec<(String, String, String)>,
+    #[serde(default)]
+    pub side: Option<Side>,
+}
+
+/// A side question and its answer. Not part of the chat and not saved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Side {
+    pub id: u64,
+    pub question: String,
+    pub answer: String,
+    pub done: bool,
+    pub error: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -608,6 +620,9 @@ pub enum Request {
     /// `!command`: the user's own command, run in the sandbox. No turn: the model sees it with the
     /// next message.
     Shell { session: Option<String>, command: String },
+    /// `/btw`: a question on the side. The chat does not change, also while it works.
+    Btw { session: Option<String>, question: String },
+    CloseSide { session: Option<String> },
     Stop { session: String },
     StopJob { session: String, job: u32 },
     Answer { session: String, ask: u64, answer: Answer },
