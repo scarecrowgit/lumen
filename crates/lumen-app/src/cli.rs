@@ -61,6 +61,7 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
         let s = match f {
             Frame::Error { message } => anyhow::bail!("{message}"),
             Frame::State { state } => state,
+            _ => continue,
         };
         let ready = here.as_ref().is_none_or(|h| s.project == *h) && !matches!(s.connection.state, ConnState::Checking);
         if !sent {

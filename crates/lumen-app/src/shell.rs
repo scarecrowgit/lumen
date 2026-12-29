@@ -18,7 +18,7 @@ use lumen_ui::*;
 
 use crate::{automation::AutomationPage, first_run::FirstRun};
 
-actions!(lumen, [CommandMenu, NewChat, Quit, Dismiss, Next, Prev]);
+actions!(lumen, [CommandMenu, NewChat, Quit, Dismiss, Next, Prev, Earlier, Models]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -29,6 +29,8 @@ pub enum Page {
     Extensions,
     Extension,
     Settings,
+    /// Keys and commands.
+    Help,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +98,20 @@ pub struct Shell {
     pub deleting: Option<String>,
 
     pub command: Option<Entity<Editor>>,
+    /// What the command menu shows: everything, chats only, or earlier messages.
+    pub command_kind: crate::dialogs::Kind,
+    /// Going back through earlier messages, and what waits for them.
+    pub recall: Option<crate::history::Recall>,
+    pub recall_wait: Option<crate::history::Wait>,
+    pub earlier: Vec<String>,
+    pub open_earlier: bool,
+    /// The first of two presses of Escape in an empty field.
+    pub escaped: Option<Instant>,
+    /// What the daemon found for the words in the command menu.
+    pub found: (String, Vec<Hit>),
+    /// (chat, row) to scroll to once the chat is there, and the row that was found.
+    pub jump: Option<(String, usize)>,
+    pub lit: Option<usize>,
     pub command_at: usize,
     pub command_scroll: gpui::ScrollHandle,
     /// The keyboard stays here while the trust dialog is open.
@@ -215,6 +231,15 @@ impl Shell {
             renaming: None,
             deleting: None,
             command: None,
+            command_kind: Default::default(),
+            recall: None,
+            recall_wait: None,
+            earlier: vec![],
+            open_earlier: false,
+            escaped: None,
+            found: Default::default(),
+            jump: None,
+            lit: None,
             command_at: 0,
             command_scroll: Default::default(),
             dialog: cx.focus_handle(),
@@ -263,6 +288,7 @@ impl Shell {
             subs: vec![],
         };
         me.endpoint.update(cx, |e, cx| e.set_text("https://api.anthropic.com", cx));
+        composer.update(cx, |e, _| e.keys = true);
         let subs = vec![
             cx.subscribe_in(&composer, window, Self::on_composer),
             cx.subscribe_in(&me.instead, window, |s: &mut Self, _, e: &EditorEvent, _, cx| {
@@ -311,16 +337,20 @@ impl Shell {
                 self.reconnect(cx);
             }
             Some(Frame::Error { message }) => self.error = message,
+            Some(Frame::Found { query, hits }) => self.found = (query, hits),
+            Some(Frame::History { texts }) => self.history(texts, cx),
             Some(Frame::State { state }) => {
                 self.linked = true;
                 if state.session.as_ref().map(|s| &s.id) != self.s.session.as_ref().map(|s| &s.id) {
                     (self.turn, self.change) = (0, 0);
+                    self.lit = None;
                     self.born.clear();
                     select::clear();
                 }
                 let old = std::mem::replace(&mut self.s, *state);
                 self.sync_list(&old);
                 self.after_state(cx);
+                self.reveal(cx);
             }
         }
         cx.notify();
@@ -597,18 +627,36 @@ impl Shell {
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         self.escape(cx);
     }
-    pub fn escape(&mut self, cx: &mut Context<Self>) {
+    fn earlier_menu(&mut self, _: &Earlier, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_earlier(cx);
+    }
+    fn pick_model(&mut self, _: &Models, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Chat && self.command.is_none() && self.trust_wanted().is_none() {
+            self.toggle_models(window, cx);
+        }
+    }
+    /// Closes the thing on top; with nothing left to close it stops the running turn.
+    /// `false`: there was nothing to do at all.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut done = true;
         if self.deleting.take().is_some() || self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
         } else if !self.error.is_empty() {
             self.error.clear();
+        } else if self.page == Page::Help {
+            self.page = Page::Chat;
         } else if self.page == Page::Chat && self.panel != Panel::None {
             self.panel = Panel::None;
         } else if !self.open_file.is_empty() && self.page == Page::Instructions && self.file.read(cx).text() == self.file_base {
             self.open_file.clear();
-        } else {
+        } else if select::selected().is_some() {
             select::clear();
+        } else if self.page == Page::Chat && self.session().is_some_and(|s| matches!(s.status, Status::Working | Status::Waiting)) {
+            self.stop_turn(cx);
+        } else {
+            done = false;
         }
         cx.notify();
+        done
     }
 
     /// Below 1000 px the sidebar is icons only, below 1200 px panels lie over the page.
@@ -662,6 +710,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         select::begin("page");
         self.watch();
+        self.show_earlier(window, cx);
         // What had the focus may be gone with a closed menu or page; without any, no key works.
         let had = window.focused(cx);
         cx.on_next_frame(window, move |s, window, cx| {
@@ -697,6 +746,8 @@ impl Render for Shell {
             .on_action(cx.listener(Self::toggle_command))
             .on_action(cx.listener(Self::new_chat))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::earlier_menu))
+            .on_action(cx.listener(Self::pick_model))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::save))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.pressed_shut = None))
@@ -723,6 +774,7 @@ impl Render for Shell {
             Page::Extensions => self.extensions(cx).into_any_element(),
             Page::Extension => self.extension_page(cx).into_any_element(),
             Page::Settings => self.settings(cx).into_any_element(),
+            Page::Help => self.help().into_any_element(),
         };
         // Another page, automation or extension comes in; the chat moves its own parts.
         let place = match self.page {

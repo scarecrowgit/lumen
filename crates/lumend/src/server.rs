@@ -80,6 +80,19 @@ fn client(core: Arc<Core>, s: UnixStream) {
             }
         };
         let (core, out, view) = (core.clone(), out.clone(), view.clone());
+        // Questions whose answer is for this client alone, and takes a look at much.
+        if let Request::Search { text } = &r {
+            let (text, out) = (text.clone(), out.clone());
+            std::thread::spawn(move || {
+                let hits = crate::search::find(&core, &text);
+                reply(&out, &Frame::Found { query: text, hits });
+            });
+            continue;
+        }
+        if let Request::History { project } = &r {
+            reply(&out, &Frame::History { texts: crate::history::said(&core, project) });
+            continue;
+        }
         let slow = matches!(r, Request::Connect { .. } | Request::Compact { .. } | Request::Branch { .. } | Request::Rewind { .. } | Request::UndoRewind { .. } | Request::RestartServer { .. });
         let go = move || {
             if let Err(e) = handle(&core, &view, r) {
@@ -101,7 +114,11 @@ fn write(out: &Mutex<UnixStream>, line: &[u8]) -> std::io::Result<()> {
 }
 
 fn fail(out: &Mutex<UnixStream>, message: &str) {
-    if let Ok(l) = serde_json::to_vec(&Frame::Error { message: message.into() }) {
+    reply(out, &Frame::Error { message: message.into() });
+}
+
+fn reply(out: &Mutex<UnixStream>, frame: &Frame) {
+    if let Ok(l) = serde_json::to_vec(frame) {
         let _ = write(out, &l);
     }
 }
@@ -320,6 +337,8 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
         }
         Request::UndoFile { session, path } => core.undo(&session, Some(&path)),
         Request::UndoTurn { session } => core.undo(&session, None),
+        // Answered before it gets here.
+        Request::Search { .. } | Request::History { .. } => Ok(()),
         Request::ManageChat { session, change } => manage::change(core, &session, change),
         Request::Toggle { key, on } => core.toggle(&key, on),
         Request::ApproveExtension { path } => core.approve_extension(&path),

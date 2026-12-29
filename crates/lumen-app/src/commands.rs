@@ -36,6 +36,8 @@ pub const COMMANDS: &[Command] = &[
     c("/goal", "<condition>", "Go on until it is met; clear ends it"),
     c("/loop", "<interval> <text>", "Send it again and again; stop ends it"),
     c("/rename", "<name>", "Name this chat"),
+    c("/resume", "", "Find an earlier chat"),
+    c("/help", "", "Keys and commands"),
 ];
 
 /// "/goal all tests pass" → the command and "all tests pass". `None`: a message or a skill.
@@ -86,6 +88,8 @@ impl Shell {
                 self.send(Request::Send { session: self.some_session(), text: format!("{name} {args}").trim().into(), now: false });
             }
             "/init" | "/review" | "/security-review" | "/simplify" => self.error = "No model is connected. Open Settings and connect one.".into(),
+            "/resume" => self.resume(window, cx),
+            "/help" => self.go(crate::shell::Page::Help, cx),
             _ => self.error = "There is nothing in this chat yet.".into(),
         }
     }

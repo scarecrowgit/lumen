@@ -9,7 +9,10 @@ mod cli;
 mod commands;
 mod dialogs;
 mod extensions;
+mod find;
 mod first_run;
+mod help;
+mod history;
 mod library;
 mod models;
 mod panels;
@@ -56,6 +59,8 @@ fn main() {
         }
         cx.bind_keys([
             KeyBinding::new("ctrl-k", shell::CommandMenu, None),
+            KeyBinding::new("ctrl-r", shell::Earlier, Some("Lumen")),
+            KeyBinding::new("alt-p", shell::Models, Some("Lumen")),
             KeyBinding::new("ctrl-n", shell::NewChat, None),
             KeyBinding::new("ctrl-q", shell::Quit, None),
             KeyBinding::new("escape", shell::Dismiss, Some("Lumen")),

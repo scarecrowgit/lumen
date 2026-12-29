@@ -716,6 +716,10 @@ pub enum Request {
     UndoFile { session: String, path: String },
     UndoTurn { session: String },
     ManageChat { session: String, change: ChatChange },
+    /// Look for words in all chats. Answered with [`Frame::Found`] to the one who asked.
+    Search { text: String },
+    /// What the user has said in the chats of a folder. Answered with [`Frame::History`].
+    History { project: String },
     /// Switch an instruction, skill, extension part or server on or off.
     Toggle { key: String, on: bool },
     ApproveExtension { path: String },
@@ -741,10 +745,25 @@ pub enum Answer {
     Deny,
 }
 
+/// A line of a chat that holds what was looked for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hit {
+    pub session: String,
+    pub title: String,
+    pub project: String,
+    /// The row of the chat.
+    pub row: usize,
+    pub line: String,
+    pub archived: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum Frame {
     State { state: Box<Snapshot> },
+    Found { query: String, hits: Vec<Hit> },
+    /// Oldest first.
+    History { texts: Vec<String> },
     /// The request could not be carried out; plain words for the user.
     Error { message: String },
 }

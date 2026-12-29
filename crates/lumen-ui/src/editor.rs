@@ -164,6 +164,11 @@ pub enum EditorEvent {
     Down,
     Tab,
     Blur,
+    /// Shift+Tab, or Shift+Enter in a single line, when [`Editor::keys`] is on.
+    Back,
+    /// Shift+Up and Shift+Down in an empty field, when [`Editor::keys`] is on.
+    More,
+    Less,
 }
 
 pub struct Editor {
@@ -178,6 +183,9 @@ pub struct Editor {
     pub menu: bool,
     /// The hint is an offer: in an empty field Tab takes it.
     pub offer: bool,
+    /// Its keys mean more than typing (the message field): Shift+Tab, Shift+arrows when empty,
+    /// and the arrows that have nowhere left to go are reported.
+    pub keys: bool,
     marked: Option<Range<usize>>,
     selecting: bool,
     /// Column to keep when moving over short lines.
@@ -203,6 +211,7 @@ impl Editor {
             masked: false,
             menu: false,
             offer: false,
+            keys: false,
             marked: None,
             selecting: false,
             goal: None,
@@ -326,11 +335,22 @@ impl Editor {
     }
 
     fn arrow(&mut self, down: bool, cx: &mut Context<Self>) {
-        // Up in an empty field has no line to go to: its owner may have a use for it.
-        if self.menu || !self.multiline || !down && self.buf.text.is_empty() {
+        let edge = || self.place(self.buf.head).y == if down { self.place(self.buf.text.len()).y } else { px(0.) };
+        if self.menu || !self.multiline || self.keys && edge() {
             cx.emit(if down { EditorEvent::Down } else { EditorEvent::Up });
         } else {
             self.vertical(down, false, cx);
+        }
+    }
+    /// An arrow that was reported and not wanted: the cursor moves after all.
+    pub fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        self.vertical(down, false, cx);
+    }
+    fn shift_arrow(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.keys && self.buf.text.is_empty() {
+            cx.emit(if down { EditorEvent::Less } else { EditorEvent::More });
+        } else {
+            self.vertical(down, true, cx);
         }
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -466,8 +486,8 @@ impl Render for Editor {
             SelectRight => |e, cx| e.go(e.buf.next(), true, cx),
             SelectWordLeft => |e, cx| e.go(e.buf.word_left(), true, cx),
             SelectWordRight => |e, cx| e.go(e.buf.word_right(), true, cx),
-            SelectUp => |e, cx| e.vertical(false, true, cx),
-            SelectDown => |e, cx| e.vertical(true, true, cx),
+            SelectUp => |e, cx| e.shift_arrow(false, cx),
+            SelectDown => |e, cx| e.shift_arrow(true, cx),
             SelectHome => |e, cx| e.go(e.buf.line_start(), true, cx),
             SelectEnd => |e, cx| e.go(e.buf.line_end(), true, cx),
             SelectAll => |e, cx| { e.buf.go(0, false); e.go(usize::MAX, true, cx) },
@@ -476,12 +496,12 @@ impl Render for Editor {
             Undo => |e, cx| if e.buf.undo() { e.changed(cx) },
             Redo => |e, cx| if e.buf.redo() { e.changed(cx) },
             Enter => |e, cx| if e.file { e.buf.insert("\n"); e.changed(cx) } else { cx.emit(EditorEvent::Submit) },
-            Newline => |e, cx| if e.multiline { e.buf.insert("\n"); e.changed(cx) } else { cx.emit(EditorEvent::Submit) },
+            Newline => |e, cx| if e.multiline { e.buf.insert("\n"); e.changed(cx) } else { cx.emit(if e.keys { EditorEvent::Back } else { EditorEvent::Submit }) },
             Escape => |_, cx| cx.emit(EditorEvent::Cancel),
             Save => |_, cx| cx.emit(EditorEvent::Save),
         );
         d.on_action(cx.listener(|e, _: &Tab, w, cx| if e.menu || e.offer && e.buf.text.is_empty() { cx.emit(EditorEvent::Tab) } else { w.focus_next(cx) }))
-            .on_action(cx.listener(|_, _: &BackTab, w, cx| w.focus_prev(cx)))
+            .on_action(cx.listener(|e, _: &BackTab, w, cx| if e.keys { cx.emit(EditorEvent::Back) } else { w.focus_prev(cx) }))
             .when(self.multiline, |d| d.overflow_y_scroll().track_scroll(&self.scroll))
             .child(Text { editor: cx.entity() })
     }

@@ -140,6 +140,11 @@ impl Shell {
         let n = self.picks(cx).len();
         match e {
             EditorEvent::Changed => {
+                if self.composer.read(cx).text() == "?" {
+                    self.composer.update(cx, |c, cx| c.set_text("", cx));
+                    return self.go(Page::Help, cx);
+                }
+                (self.lit, self.escaped) = (None, None);
                 self.picked = 0;
                 self.menu = Menu::None;
                 self.composer.update(cx, |c, _| c.menu = n > 0);
@@ -164,10 +169,15 @@ impl Shell {
                     // Only the menu goes: what was typed stays.
                     self.picks_shut = true;
                     self.composer.update(cx, |c, _| c.menu = false);
-                } else {
-                    self.escape(cx);
+                } else if !self.escape(cx) {
+                    self.escape_idle(window, cx);
                 }
             }
+            EditorEvent::Up => self.up(cx),
+            EditorEvent::Down => self.down(cx),
+            EditorEvent::Back => self.next_mode(),
+            EditorEvent::More => self.more_effort(1),
+            EditorEvent::Less => self.more_effort(-1),
             _ => {}
         }
         let groups: Vec<_> = self.picks(cx).iter().map(|p| p.group).collect();
@@ -224,6 +234,38 @@ impl Shell {
         self.composer.update(cx, |c, cx| c.set_text("", cx));
         self.list.scroll_to_end();
         self.send(Request::Send { session: self.some_session(), text, now });
+    }
+
+    /// Stop the running turn. What waited in the queue is not sent any more, and not lost either.
+    pub fn stop_turn(&mut self, cx: &mut Context<Self>) {
+        let mut back = self.session().map(|c| c.queue.clone()).unwrap_or_default();
+        if !back.is_empty() {
+            back.extend(Some(self.composer.read(cx).text().to_owned()).filter(|t| !t.trim().is_empty()));
+            self.composer.update(cx, |c, cx| c.set_text(back.join("\n\n"), cx));
+        }
+        self.send(Request::Stop { session: self.session_id() });
+        cx.notify();
+    }
+
+    /// Escape twice in an empty field, with nothing running: `/rewind`.
+    fn escape_idle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let idle = self.session().is_some_and(|s| !s.items.is_empty() && matches!(s.status, Status::Idle | Status::Interrupted));
+        if !idle || self.page != Page::Chat || !self.composer.read(cx).text().is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.escaped.take().is_some_and(|at| now.duration_since(at).as_millis() < 700) {
+            self.own_command("/rewind", "", window, cx);
+        } else {
+            self.escaped = Some(now);
+        }
+    }
+
+    /// Shift+Tab: the next permission mode, around.
+    fn next_mode(&mut self) {
+        let Some(now) = self.session().map(|s| s.mode) else { return };
+        let at = Mode::ALL.iter().position(|m| *m == now).unwrap_or(0);
+        self.send(Request::SetMode { session: self.some_session(), mode: Mode::ALL[(at + 1) % Mode::ALL.len()] });
     }
 
     pub fn say_instead(&mut self, cx: &mut Context<Self>) {
@@ -331,6 +373,7 @@ impl Shell {
             .flex()
             .justify_center()
             .px(px(32.))
+            .when(self.lit == Some(n), |d| d.bg(surface_1()))
             .pt(px(if n == 0 { 28. } else if tight { 0. } else { 18. }))
             .when(last, |d| d.pb(px(20.)))
             .child(match self.born.get(&n).filter(|at| at.elapsed().as_millis() < 400) {
@@ -661,7 +704,6 @@ impl Shell {
             let on = !asking;
             button("send", "", on).w(px(40.)).px(px(0.)).child(icon("send", 16.).text_color(if on { on_action() } else { ink() })).on_click(cx.listener(|s, _, w, cx| s.submit(false, w, cx)))
         };
-        let id = s.id.clone();
         let model = if s.model.is_empty() { "No model".to_owned() } else { s.model.clone() };
         let effort = self.takes_effort(&s.model).then(|| format!("{} effort", effort_name(&s.effort)));
         let field = col()
@@ -691,16 +733,7 @@ impl Shell {
                             .when(draft && !shell, |d| d.child(small_button("now", "Send now", false).on_click(cx.listener(|s, _, w, cx| s.submit(true, w, cx)))))
                     })
                     .when(working || asking && !draft, |d| {
-                        d.child(button("stop", "", false).w(px(40.)).px(px(0.)).child(div().size(px(10.)).rounded(px(2.)).bg(ink_strong())).on_click(cx.listener(move |s, _, _, cx| {
-                            // What waited in the queue is not sent any more, and not lost either.
-                            let mut back = s.session().map(|c| c.queue.clone()).unwrap_or_default();
-                            if !back.is_empty() {
-                                back.extend(Some(s.composer.read(cx).text().to_owned()).filter(|t| !t.trim().is_empty()));
-                                s.composer.update(cx, |c, cx| c.set_text(back.join("\n\n"), cx));
-                            }
-                            s.send(Request::Stop { session: id.clone() });
-                            cx.notify();
-                        })))
+                        d.child(button("stop", "", false).w(px(40.)).px(px(0.)).child(div().size(px(10.)).rounded(px(2.)).bg(ink_strong())).on_click(cx.listener(|s, _, _, cx| s.stop_turn(cx))))
                     })
                     .when(!working && !(asking && !draft), |d| d.child(idle_button)),
             )

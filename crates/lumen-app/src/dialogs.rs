@@ -9,6 +9,8 @@ use crate::shell::{CommandMenu, Page, Panel, Shell, wrap_code};
 #[derive(Clone)]
 enum Go {
     Chat(String),
+    /// A chat, at the row that was found.
+    Hit(String, usize),
     NewChat,
     Page(Page),
     Panel(Panel),
@@ -17,6 +19,16 @@ enum Go {
     File(String),
     Folder(String),
     PickFolder,
+    /// An earlier message, back into the field.
+    Say(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Kind {
+    #[default]
+    All,
+    Chats,
+    Earlier,
 }
 
 struct Entry {
@@ -134,7 +146,15 @@ impl Shell {
         ))
     }
 
+    /// The command menu with chats only.
+    pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command = None;
+        self.toggle_command(&CommandMenu, window, cx);
+        self.command_kind = if self.command.is_some() { Kind::Chats } else { Kind::All };
+    }
+
     pub fn toggle_command(&mut self, _: &CommandMenu, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_kind = Kind::All;
         if self.command.take().is_some() || self.s.first_run || self.trust_wanted().is_some() {
             return cx.notify();
         }
@@ -146,7 +166,12 @@ impl Shell {
         let sub = cx.subscribe_in(&e, window, |s: &mut Self, _, ev: &EditorEvent, w, cx| {
             let n = s.entries(cx).len();
             match ev {
-                EditorEvent::Changed => s.command_at = 0,
+                EditorEvent::Changed => {
+                    s.command_at = 0;
+                    if let Some(text) = s.command.as_ref().map(|e| e.read(cx).text().trim().to_owned()) {
+                        s.search_chats(&text);
+                    }
+                }
                 EditorEvent::Up if n > 0 => s.command_at = (s.command_at + n - 1) % n,
                 EditorEvent::Down if n > 0 => s.command_at = (s.command_at + 1) % n,
                 EditorEvent::Submit => s.run_entry(s.command_at, w, cx),
@@ -168,14 +193,22 @@ impl Shell {
     fn entries(&self, cx: &Context<Self>) -> Vec<Entry> {
         let Some(e) = &self.command else { return vec![] };
         let text = e.read(cx).text().trim().to_owned();
+        if self.command_kind == Kind::Earlier {
+            // All of a message is searched, its first line is shown. Newest first.
+            let q = text.to_lowercase();
+            let found = self.earlier.iter().rev().filter(|t| t.to_lowercase().contains(&q)).take(30);
+            return found.map(|t| Entry { group: "Earlier messages", name: t.lines().next().unwrap_or("").to_owned(), meta: String::new(), go: Go::Say(t.clone()) }).collect();
+        }
         if text.starts_with(['~', '/']) {
             return vec![Entry { group: "Folder", name: format!("Open {text}"), meta: String::new(), go: Go::Folder(text) }];
         }
         let mut v = vec![];
         let mut add = |group, name: &str, meta: &str, go| v.push(Entry { group, name: name.into(), meta: meta.into(), go });
-        for c in &self.s.sessions {
+        // An archived chat is not listed, only found.
+        for c in self.s.sessions.iter().filter(|c| !c.archived || !text.is_empty() || self.command_kind == Kind::Chats) {
             let p = c.project.rsplit('/').next().unwrap_or("");
-            add("Chats", &c.title, if c.status == Status::Waiting { "Waiting for you" } else { p }, Go::Chat(c.id.clone()));
+            let meta = if c.status == Status::Waiting { "Waiting for you".into() } else if c.archived { format!("{p} · archived") } else { p.to_owned() };
+            add("Chats", &c.title, &meta, Go::Chat(c.id.clone()));
         }
         // Without a folder there is no chat, so nothing about one either.
         let folder = !self.s.project.is_empty();
@@ -202,16 +235,25 @@ impl Shell {
             let when = if !i.globs.is_empty() { format!("For {}", i.globs.join(", ")) } else if i.skill { "Skill".into() } else { "Always".into() };
             add("Instructions", &i.name, &when, Go::File(i.path.clone()));
         }
+        if self.command_kind == Kind::Chats {
+            v.retain(|e| e.group == "Chats");
+        }
         let q = text.to_lowercase();
         v.retain(|e| q.is_empty() || format!("{} {}", e.name, e.meta).to_lowercase().contains(&q));
         // Without a question a few of each are enough.
-        let most = if q.is_empty() { 4 } else { 8 };
+        let most = if q.is_empty() && self.command_kind != Kind::Chats { 4 } else { 8 };
         let mut n = std::collections::HashMap::new();
         v.retain(|e| {
             let c = n.entry(e.group).or_insert(0);
             *c += 1;
             *c <= if e.group == "Actions" { 8 } else { most }
         });
+        // What the words say comes right under the titles.
+        if self.found.0 == text && !text.is_empty() {
+            let at = v.iter().rposition(|e| e.group == "Chats").map_or(0, |i| i + 1);
+            let title = |h: &Hit| if h.archived { format!("{} · archived", h.title) } else { h.title.clone() };
+            v.splice(at..at, self.found.1.iter().map(|h| Entry { group: "In chats", name: h.line.clone(), meta: title(h), go: Go::Hit(h.session.clone(), h.row) }));
+        }
         v
     }
 
@@ -220,8 +262,19 @@ impl Shell {
         self.command = None;
         match e.go {
             Go::Chat(id) => self.open_chat(&id, window, cx),
+            Go::Hit(id, row) => {
+                self.open_chat(&id, window, cx);
+                self.jump = Some((id, row));
+                self.reveal(cx);
+            }
             Go::NewChat => self.start_chat(window, cx),
             Go::PickFolder => self.pick_folder(window, cx),
+            Go::Say(text) => {
+                self.go(Page::Chat, cx);
+                self.composer.update(cx, |c, cx| c.set_text(text, cx));
+                self.picks_shut = true;
+                window.focus(&self.composer.focus_handle(cx), cx);
+            }
             Go::Page(p) => self.go(p, cx),
             Go::Panel(p) => {
                 self.go(Page::Chat, cx);

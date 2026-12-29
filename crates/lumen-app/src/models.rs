@@ -65,6 +65,21 @@ impl Shell {
         (left(button) - left("box")).clamp(0., (720. - width).max(0.))
     }
 
+    /// One level stronger or weaker, from the field's keys.
+    pub fn more_effort(&mut self, by: isize) {
+        let (_, now) = self.chosen();
+        let levels = self.levels();
+        if levels.len() < 2 {
+            return;
+        }
+        let at = levels.iter().position(|e| *e == now).unwrap_or(0) as isize;
+        let next = levels[(at + by).clamp(0, levels.len() as isize - 1) as usize].clone();
+        if next != now {
+            let session = self.chooses_for();
+            self.send(Request::SetEffort { session, effort: next });
+        }
+    }
+
     pub fn effort_menu(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let effort = self.chosen().1;
         let levels = self.levels();

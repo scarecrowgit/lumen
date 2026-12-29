@@ -21,7 +21,7 @@ class Tour(Stage):
             for l in self.f:
                 m = json.loads(l)
                 if m["frame"] == "state": self.state = m["state"]
-                else: print("daemon:", m["message"])
+                elif m["frame"] == "error": print("daemon:", m["message"])
         except (OSError, ValueError): pass
     def send(self, req, **k): self.f.write(json.dumps({"req": req, **k}) + "\n"); self.f.flush()
     def until(self, what, f, t=30): return self.wait(lambda: self.state and f(self.state), what, t)

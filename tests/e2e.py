@@ -40,7 +40,7 @@ class Lumen:
                     raise SystemExit("lumend did not start:\n" + (self.base / "log").read_text())
                 time.sleep(0.05)
         self.f = self.s.makefile("rw")
-        self.state, self.errors = None, []
+        self.state, self.errors, self.replies = None, [], {}
         self.cv = threading.Condition()
         threading.Thread(target=self.listen, args=(self.f,), daemon=True).start()
         self.send("hello", protocol=3)
@@ -51,7 +51,8 @@ class Lumen:
                 m = json.loads(line)
                 with self.cv:
                     if m["frame"] == "state": self.state = m["state"]
-                    else: self.errors.append(m["message"])
+                    elif m["frame"] == "error": self.errors.append(m["message"])
+                    else: self.replies[m["frame"]] = m
                     self.cv.notify_all()
         except (OSError, ValueError):
             pass
@@ -72,6 +73,17 @@ class Lumen:
                 if left <= 0:
                     raise AssertionError(f"{what}: never happened. errors={self.errors}\n" + self.show())
                 self.cv.wait(min(left, 1))
+
+    def asked(self, req, frame, test=lambda r: True, t=10, **k):
+        """A question whose answer comes as a frame of its own."""
+        with self.cv: self.replies.pop(frame, None)
+        self.send(req, **k)
+        end = time.time() + t
+        with self.cv:
+            while not (frame in self.replies and test(self.replies[frame])):
+                assert time.time() < end, (req, self.replies.get(frame), self.errors)
+                self.cv.wait(0.2)
+            return self.replies[frame]
 
     def show(self):
         s = (self.state or {}).get("session") or {}
@@ -973,7 +985,7 @@ def suggestion(l):
 
 
 SCENES = [suggestion, unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
-SCENES += [chats]
+SCENES += [chats, search]
 def meta(l, id): return next((c for c in l.state["sessions"] if c["id"] == id), None)
 
 
@@ -1001,7 +1013,26 @@ def chats(l):
     time.sleep(2.5); assert not mine.exists() and not of(), of(); assert meta(l, one) and (data / "chats" / f"{one}.json").exists()
     l.send("send", session=two, text="hello", now=False); l.told("The chat is gone")
     l.p.terminate(); l.p.wait(8); l.start(); l.until("again", lambda s: s["connection"]["state"]["state"] == "connected")
+    time.sleep(1); assert not of(), of()
     assert not meta(l, two) and not mine.exists() and meta(l, one)["title"] == "The first one" and meta(l, one)["pinned"]
+
+
+def search(l):
+    """Words are found in every chat, archived ones too, and only the one who asked is told."""
+    l.ready()
+    one = turns(l, "hello walrus one"); l.send("open_session", session=""); l.until("new", lambda s: not s["session"]["id"]); two = turns(l, "hello two")
+    l.send("manage_chat", session=one, change={"do": "archive", "on": True}); l.until("away", lambda s: meta(l, one)["archived"])
+    other = socket.socket(socket.AF_UNIX); other.connect(l.s.getpeername()); f = other.makefile("rw"); other.settimeout(1.5)
+    f.write(json.dumps({"req": "hello", "protocol": 3}) + "\n"); f.flush()
+    hits = l.asked("search", "found", text="WALRUS")["hits"]
+    assert hits and all(h["session"] == one and h["archived"] and "walrus" in h["line"] for h in hits), hits
+    assert l.state["session"]["id"] == two and hits[-1]["row"] == 0
+    assert l.asked("search", "found", text="no such words here")["hits"] == []
+    seen = []
+    try:
+        while True: seen.append(json.loads(f.readline())["frame"])
+    except (OSError, ValueError): pass
+    assert seen and set(seen) == {"state"}, seen
 
 
 
