@@ -71,7 +71,8 @@ fn frozen(lib: &Library, project: &str, changed: bool) -> Vec<(String, Automatio
     out
 }
 
-pub fn gate(core: &Arc<Core>, project: &str, chat: &str, event: &str, tool: &str, subject: &str, path: Option<&str>) -> Result<(), Stop> {
+/// → what the scripts that let it through want the model to know.
+pub fn gate(core: &Arc<Core>, project: &str, chat: &str, event: &str, tool: &str, subject: &str, path: Option<&str>) -> Result<Vec<String>, Stop> {
     // Read the files now: an edit made a moment ago must already count.
     core.refresh();
     let (lib, changed) = {
@@ -85,41 +86,102 @@ pub fn gate(core: &Arc<Core>, project: &str, chat: &str, event: &str, tool: &str
     if let Some((p, a)) = frozen(&lib, project, changed).into_iter().find(|(_, a)| fits(a)) {
         return Err(Stop { reason: "Check failed: its files changed and wait for your review.".into(), name: a.name, path: p });
     }
+    let mut context = vec![];
     for (view, a) in library::listening(&lib, event, tool) {
         if a.has_gate() && a.matches(subject, path) {
-            let r = chain(core, &view.path, &a, &ev);
-            if let Some(reason) = r {
+            if let Some((reason, _)) = chain(core, &view.path, &a, &ev, &mut context) {
                 return Err(Stop { reason, name: a.name, path: view.path.clone() });
             }
         }
     }
-    Ok(())
+    Ok(context)
+}
+
+/// What the checks of `turn.end` make of the end of a turn.
+pub enum After {
+    Done,
+    /// Code 2: the agent hears the script's words and goes on.
+    GoOn { name: String, words: String },
+    /// The check did not take place. The turn ends: a broken check must not go round for ever.
+    Broken(String),
+}
+
+pub fn has_turn_gate(core: &Core, project: &str) -> bool {
+    let st = core.st.lock().unwrap();
+    let lib = st.lib(project);
+    let changed = st.projects.get(project).is_some_and(|k| k.trust == Trust::Changed);
+    library::listening(&lib, "turn.end", "").iter().any(|(_, a)| a.has_gate())
+        || frozen(&lib, project, changed).iter().any(|(_, a)| matches!(&a.when, When::Event { event, .. } if event == "turn.end"))
+}
+
+pub fn turn_end(core: &Arc<Core>, project: &str, chat: &str) -> After {
+    core.refresh();
+    let (lib, changed) = {
+        let st = core.st.lock().unwrap();
+        (st.lib(project), st.projects.get(project).is_some_and(|k| k.trust == Trust::Changed))
+    };
+    let ev = Event { name: "turn.end", tool: "", subject: "", path: None, project, chat };
+    let mine = |a: &Automation| matches!(&a.when, When::Event { event, .. } if event == "turn.end") && a.matches("", None);
+    let mut broken = frozen(&lib, project, changed)
+        .into_iter()
+        .find(|(_, a)| mine(a))
+        .map(|(_, a)| format!("{}: its files changed and wait for your review.", a.name));
+    for (view, a) in library::listening(&lib, "turn.end", "") {
+        if a.has_gate() && a.matches("", None) {
+            match chain(core, &view.path, &a, &ev, &mut vec![]) {
+                Some((words, true)) => return After::GoOn { name: a.name, words },
+                Some((why, false)) => broken = Some(format!("{}: {why}", a.name)),
+                None => {}
+            }
+        }
+    }
+    broken.map_or(After::Done, After::Broken)
+}
+
+/// For a chat that ends: Lumen stops (or, one day, the chat is deleted). Only commands and
+/// notes can still happen, and they are waited for.
+pub fn session_end(core: &Arc<Core>, chat: &str) {
+    let Some(project) = core.st.lock().unwrap().chats.get(chat).filter(|c| !c.from_auto).map(|c| c.project.clone()) else { return };
+    let lib = core.st.lock().unwrap().lib(&project);
+    let ev = Event { name: "session.end", tool: "", subject: "", path: None, project: &project, chat };
+    for (view, a) in library::listening(&lib, "session.end", "") {
+        if a.matches("", None) && a.steps.iter().all(|s| s.kind == "shell" || s.kind == "notify") {
+            chain(core, &view.path, &a, &ev, &mut vec![]);
+        }
+    }
 }
 
 /// Reactions that cannot stop anything. After a tool they run before the model goes on, so a
 /// formatter is done when the next edit comes; otherwise in the background.
-pub fn fire(core: &Arc<Core>, project: &str, chat: &str, event: &str, tool: &str, subject: &str, path: Option<&str>) {
+/// → what the scripts of `prompt.before` and `session.start` want the model to know.
+pub fn fire(core: &Arc<Core>, project: &str, chat: &str, event: &str, tool: &str, subject: &str, path: Option<&str>) -> Vec<String> {
     let (lib, from_auto) = {
         let st = core.st.lock().unwrap();
         (st.lib(project), st.chats.get(chat).is_some_and(|c| c.from_auto))
     };
+    let mut context = vec![];
     if from_auto {
-        return;
+        return context;
     }
     for (view, a) in library::listening(&lib, event, tool) {
         if a.has_gate() || !a.matches(subject, path) {
             continue;
         }
-        let quick = event == "tool.after" && a.steps.iter().all(|s| s.kind == "shell" || s.kind == "notify");
+        // What must be over before things go on: a formatter, words for the model, a last look.
+        let waits = ["tool.after", "prompt.before", "session.start", "compact.before"].contains(&event);
+        let quick = waits && a.steps.iter().all(|s| s.kind == "shell" || s.kind == "notify");
         let (core2, view_path) = (core.clone(), view.path.clone());
         let (n, t, s, p, pr, ch) =
             (event.to_owned(), tool.to_owned(), subject.to_owned(), path.map(str::to_owned), project.to_owned(), chat.to_owned());
         let go = move || {
             let ev = Event { name: &n, tool: &t, subject: &s, path: p.as_deref(), project: &pr, chat: &ch };
-            chain(&core2, &view_path, &a, &ev);
+            let mut said = vec![];
+            chain(&core2, &view_path, &a, &ev, &mut said);
+            said
         };
-        if quick { go() } else { drop(std::thread::spawn(go)) }
+        if quick { context.extend(go()) } else { drop(std::thread::spawn(go)) }
     }
+    context
 }
 
 /// Run by hand or by the clock.
@@ -140,14 +202,15 @@ pub fn run_now(core: &Arc<Core>, path: &str, event: &str) -> anyhow::Result<()> 
     let (core, path, event) = (core.clone(), path.to_owned(), event.to_owned());
     std::thread::spawn(move || {
         let ev = Event { name: &event, tool: "", subject: "", path: None, project: &project, chat: "" };
-        chain(&core, &path, &a, &ev);
+        chain(&core, &path, &a, &ev, &mut vec![]);
         core.save();
     });
     Ok(())
 }
 
-/// Do the steps in order. Returns the reason if a gate said no.
-fn chain(core: &Arc<Core>, path: &str, a: &Automation, ev: &Event) -> Option<String> {
+/// Do the steps in order. Returns the reason if a gate said no, and whether it was the script
+/// itself that said so (code 2) rather than the check not taking place.
+fn chain(core: &Arc<Core>, path: &str, a: &Automation, ev: &Event, context: &mut Vec<String>) -> Option<(String, bool)> {
     let begun = Instant::now();
     let ms = || begun.elapsed().as_millis() as u64;
     let id = core.with(|st| st.id());
@@ -186,7 +249,7 @@ fn chain(core: &Arc<Core>, path: &str, a: &Automation, ev: &Event) -> Option<Str
     for (i, s) in a.steps.iter().enumerate() {
         run.marks[first + i] = mark("Running", ms());
         show(&run);
-        let r = step(core, path, a, s, ev, &mut run, &show);
+        let r = step(core, path, a, s, ev, &mut run, &show, context);
         match r {
             Ok(()) => run.marks[first + i] = mark("Passed", ms()),
             Err(e) => {
@@ -196,7 +259,7 @@ fn chain(core: &Arc<Core>, path: &str, a: &Automation, ev: &Event) -> Option<Str
                 if gate_here {
                     let n = run.marks.len() - 1;
                     run.marks[n] = mark("Blocked", ms());
-                    stop = Some(e.clone());
+                    stop = Some((e.clone(), s.gate && run.code == "2"));
                 }
                 run.said = e;
                 run.word = if gate_here { "Blocked".into() } else { "Failed".into() };
@@ -221,14 +284,20 @@ fn chain(core: &Arc<Core>, path: &str, a: &Automation, ev: &Event) -> Option<Str
     stop
 }
 
-fn step(core: &Arc<Core>, path: &str, a: &Automation, s: &Step, ev: &Event, run: &mut RunView, show: &dyn Fn(&RunView)) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn step(core: &Arc<Core>, path: &str, a: &Automation, s: &Step, ev: &Event, run: &mut RunView, show: &dyn Fn(&RunView), context: &mut Vec<String>) -> Result<(), String> {
     match s.kind.as_str() {
         "shell" => {
-            let (code, said) = shell(path, s, ev).map_err(|e| if s.gate { format!("Check failed: {e}") } else { e })?;
+            let (code, said, printed) = shell(path, s, ev).map_err(|e| if s.gate { format!("Check failed: {e}") } else { e })?;
             run.code = code.map(|c| c.to_string()).unwrap_or_else(|| format!("None, no answer in {}s", s.timeout));
             run.said = said.clone();
             match code {
-                Some(0) => Ok(()),
+                Some(0) => {
+                    if ev.name == "prompt.before" || ev.name == "session.start" {
+                        context.extend(additional(&printed));
+                    }
+                    Ok(())
+                }
                 Some(2) if s.gate => Err(if said.is_empty() { "The script said no.".into() } else { said }),
                 _ if s.gate => Err(match code {
                     None => format!("Check failed: no answer in {} seconds.", s.timeout),
@@ -303,8 +372,14 @@ fn chat_for(core: &Core, a: &Automation, s: &Step, project: &str) -> String {
     )
 }
 
-/// (exit code or `None` on timeout, what it printed)
-fn shell(path: &str, s: &Step, ev: &Event) -> Result<(Option<i32>, String), String> {
+/// `{"additionalContext": "…"}`, printed by a script, goes to the model with the message.
+fn additional(printed: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(printed).ok()?;
+    Some(tools::cut(v["additionalContext"].as_str()?, 10_000)).filter(|s| !s.is_empty())
+}
+
+/// (exit code or `None` on timeout, what it said, what it printed to stdout)
+fn shell(path: &str, s: &Step, ev: &Event) -> Result<(Option<i32>, String, String), String> {
     let file = Path::new(path);
     let dir = file.parent().unwrap_or(Path::new("/"));
     let line = match s.run.strip_prefix("./") {
@@ -353,7 +428,8 @@ fn shell(path: &str, s: &Step, ev: &Event) -> Result<(Option<i32>, String), Stri
     };
     let (o, e) = (o.join().unwrap_or_default(), e.join().unwrap_or_default());
     sandbox::git_guard(Path::new(ev.project));
-    Ok((code, tools::cut(if e.is_empty() { &o } else { &e }, 2000)))
+    let said = tools::cut(if e.is_empty() { &o } else { &e }, 2000);
+    Ok((code, said, o))
 }
 
 fn notify(title: &str, text: &str) {

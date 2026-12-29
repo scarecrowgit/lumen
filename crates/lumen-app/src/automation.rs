@@ -916,7 +916,7 @@ impl Shell {
         }, cx);
         let mut d = col().gap(px(18.)).children(self.edit_box(Field::Name, "Name", false)).child(start);
         if let When::Event { event, tool } = &p.when {
-            let list = EVENTS.iter().filter(|e| e.0 != "session.end").map(|e| (format!("{}|{}", e.0, e.1), e.2.to_owned())).collect();
+            let list = EVENTS.iter().map(|e| (format!("{}|{}", e.0, e.1), e.2.to_owned())).collect();
             d = d.child(self.select("event", "Event", format!("{event}|{tool}"), list, |s, k, cx| {
                 let (e, t) = k.split_once('|').unwrap_or((k, ""));
                 let mut set: Vec<(&str, toml_edit::Value)> = vec![("event", e.into())];
@@ -972,7 +972,8 @@ impl Shell {
                 s.change(|t| retype_step(t, i, k), true, cx)
             }
         }, cx));
-        let can_gate = self.auto.as_ref().and_then(|a| a.parsed()).is_some_and(|p| matches!(&p.when, When::Event { event, .. } if event == "tool.before" || event == "prompt.before"));
+        let can_gate = self.auto.as_ref().and_then(|a| a.parsed()).is_some_and(|p| matches!(&p.when, When::Event { event, .. } if ["tool.before", "prompt.before", "turn.end"].contains(&event.as_str())));
+        let at_end = self.auto.as_ref().and_then(|a| a.parsed()).is_some_and(|p| matches!(&p.when, When::Event { event, .. } if event == "turn.end"));
         let switch = |key: &'static str, on: bool, title: &'static str, about: &'static str, cx: &mut Context<Self>| {
             div().flex().items_start().gap(px(16.)).border_t_1().border_color(line_1()).pt(px(14.)).child(grow().flex().flex_col().gap(px(3.)).child(div().strong().child(title)).child(div().small().subtle().child(about))).child(
                 toggle(key, on).on_click(cx.listener(move |s, _, _, cx| s.change(|t| edit(t, Section::Do(i), &[(key, (!on).into())], &[]), true, cx))),
@@ -995,7 +996,12 @@ impl Shell {
                 }
                 d = d.children(self.edit_box(Field::Timeout, "Give up after, seconds", true));
                 if can_gate {
-                    d = d.child(switch("gate", s.gate, "Can block the action", "Code 0 lets it through. Code 2 blocks it. Any other code, a timeout or a missing script blocks it too.", cx));
+                    let (title, about) = if at_end {
+                        ("Can send the agent on", "Code 2 gives what the script prints to the agent, which goes on, at most 5 times in a row. Any other code ends the turn.")
+                    } else {
+                        ("Can block the action", "Code 0 lets it through. Code 2 blocks it. Any other code, a timeout or a missing script blocks it too.")
+                    };
+                    d = d.child(switch("gate", s.gate, title, about, cx));
                 }
                 d = d.child(switch("network", s.network, "Network", "The script runs in the sandbox. Without this it cannot reach the network.", cx));
             }

@@ -19,7 +19,7 @@ fn hold_signals() -> libc::sigset_t {
 }
 
 /// On a polite signal: save, end jcode and what the chats still run, then leave.
-fn goodbye(core: &Core, set: libc::sigset_t) -> ! {
+fn goodbye(core: &std::sync::Arc<Core>, set: libc::sigset_t) -> ! {
     let mut got = 0;
     // SAFETY: `set` was filled in by hold_signals.
     unsafe { libc::sigwait(&set, &mut got) };
@@ -27,6 +27,15 @@ fn goodbye(core: &Core, set: libc::sigset_t) -> ! {
     for j in jobs {
         lumend::tools::kill(&j);
     }
+    // `session.end`, for the chats used since the start. It gets ten seconds, not for ever.
+    let ran: Vec<String> = core.with_quiet(|st| st.chats.values().filter(|c| c.live.begun).map(|c| c.id.clone()).collect());
+    let (done, wait) = std::sync::mpsc::channel();
+    let c = core.clone();
+    std::thread::spawn(move || {
+        ran.iter().for_each(|id| lumend::automations::session_end(&c, id));
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(Duration::from_secs(10));
     core.save();
     lumend::engine::end_leftovers();
     std::process::exit(0)

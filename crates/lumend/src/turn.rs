@@ -140,6 +140,7 @@ fn begin(core: &Arc<Core>, chat: &str, text: String, mine: bool) {
         }
         (c.live.busy, c.live.stopped) = (true, false);
         if mine {
+            (c.live.begun, c.live.continued) = (true, 0);
             c.turn += 1;
             c.items.push(Item::User { text: text.clone(), turn: c.turn, at_ms: now_ms() });
             c.marks.push(Mark { turn: c.turn, files: c.files.len(), loaded: c.loaded.len(), sent: None });
@@ -172,18 +173,23 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
     let (project, first) = core.chat(chat, |c| (c.project.clone(), c.jcode.is_empty())).context("The chat is gone")?;
     core.refresh();
     core.start_servers(&project);
+    // What the user's scripts want the model to know along with this message.
+    let mut extra = vec![];
     if mine {
         if first {
-            automations::fire(core, &project, chat, "session.start", "", "", None);
+            extra = automations::fire(core, &project, chat, "session.start", "", "", None);
         }
-        if let Err(b) = automations::gate(core, &project, chat, "prompt.before", "", text, None) {
-            core.chat(chat, |c| c.items.push(not_sent(b)));
-            if self::stops(core, chat) == stops {
-                over(core, chat, false);
+        match automations::gate(core, &project, chat, "prompt.before", "", text, None) {
+            Ok(said) => extra.extend(said),
+            Err(b) => {
+                core.chat(chat, |c| c.items.push(not_sent(b)));
+                if self::stops(core, chat) == stops {
+                    over(core, chat, false);
+                }
+                return Ok(());
             }
-            return Ok(());
         }
-        automations::fire(core, &project, chat, "prompt.before", "", text, None);
+        extra.extend(automations::fire(core, &project, chat, "prompt.before", "", text, None));
     }
     let conn = connection(core, chat, &project)?;
     let mut body = match if mine { compose(core, chat, &project, text, stops) } else { Ok(text.to_owned()) } {
@@ -221,7 +227,9 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
             st.used.insert(p.clone(), now_ms());
         }
     });
-    conn.send(&body, news.as_deref())?;
+    // Beside the message, not in it: it must stay findable in the history.
+    let note = news.into_iter().chain(extra).collect::<Vec<_>>().join("\n\n");
+    conn.send(&body, Some(note.as_str()).filter(|n| !n.is_empty()))?;
     core.chat(chat, |c| c.told.clear());
     Ok(())
 }
@@ -394,7 +402,7 @@ fn listen(core: &Arc<Core>, who: &Caller, rx: mpsc::Receiver<Value>) {
             }
             "turn_done" => {
                 open = None;
-                over(core, chat, true);
+                finished(core, &who.conn, chat);
             }
             _ => {}
         }
@@ -417,6 +425,41 @@ fn listen(core: &Arc<Core>, who: &Caller, rx: mpsc::Receiver<Value>) {
     if broken == Some(true) {
         core.save();
     }
+}
+
+/// jcode is done. The checks of `turn.end` may send it on, up to five times in a row.
+fn finished(core: &Arc<Core>, conn: &Conn, chat: &str) {
+    let going = core.st.lock().unwrap().chats.get(chat).filter(|c| c.live.busy && !c.live.stopped && c.live.asks.is_empty()).map(|c| (c.project.clone(), c.live.stops));
+    let Some((project, stops)) = going.filter(|g| automations::has_turn_gate(core, &g.0)) else { return over(core, chat, true) };
+    let (core, conn, chat) = (core.clone(), conn.clone(), chat.to_owned());
+    std::thread::spawn(move || {
+        let after = automations::turn_end(&core, &project, &chat);
+        // Stop was pressed meanwhile: it sees to the end of the turn.
+        if self::stops(&core, &chat) != stops {
+            return;
+        }
+        let note = |text: String| core.chat(&chat, |c| c.items.push(Item::Note { text }));
+        match after {
+            automations::After::Done => {}
+            automations::After::Broken(why) => drop(note(why)),
+            automations::After::GoOn { name, words } => {
+                let may = core.chat(&chat, |c| {
+                    c.live.continued += 1;
+                    c.live.continued <= 5
+                });
+                if may == Some(true) {
+                    note(format!("{name} sent the agent on: {}", tools::cut(&words, 1000)));
+                    match conn.send(&format!("A check the user runs when you finish asks you to go on:\n{words}"), None) {
+                        Ok(()) => return,
+                        Err(e) => drop(note(format!("{e:#}"))),
+                    }
+                } else {
+                    note(format!("{name} still says no after 5 tries in a row, so the turn ends here."));
+                }
+            }
+        }
+        over(&core, &chat, true);
+    });
 }
 
 fn over(core: &Arc<Core>, chat: &str, natural: bool) {
@@ -580,7 +623,13 @@ pub fn compact(core: &Arc<Core>, chat: &str) -> Result<()> {
         })
         .flatten()
         .context("Compacting waits until the turn is over")?;
-    let r = connection(core, chat, &project).and_then(|c| c.compact());
+    let r = connection(core, chat, &project).and_then(|c| {
+        automations::fire(core, &project, chat, "compact.before", "", "", None);
+        c.compact()
+    });
+    if r.is_ok() {
+        automations::fire(core, &project, chat, "compact.after", "", "", None);
+    }
     core.chat(chat, |c| {
         c.live.compacting = false;
         // Rules and skills sent as messages are summed up now: send them again when needed.

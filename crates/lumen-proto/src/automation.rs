@@ -50,7 +50,7 @@ pub struct FileError {
     pub message: String,
 }
 
-pub const EVENTS: [(&str, &str, &str); 8] = [
+pub const EVENTS: [(&str, &str, &str); 14] = [
     ("tool.before", "bash", "Before a command runs"),
     ("tool.after", "edit", "After a file is edited"),
     ("tool.before", "", "Before any tool runs"),
@@ -58,7 +58,13 @@ pub const EVENTS: [(&str, &str, &str); 8] = [
     ("prompt.before", "", "Before a message is sent"),
     ("turn.end", "", "When a turn ends"),
     ("session.start", "", "When a session starts"),
-    ("session.end", "", "When a session ends"),
+    ("session.end", "", "When Lumen stops"),
+    ("tool.failed", "", "When a tool fails"),
+    ("permission.asked", "", "When it asks for permission"),
+    ("compact.before", "", "Before a chat is compacted"),
+    ("compact.after", "", "After a chat is compacted"),
+    ("agent.start", "", "When a second agent starts"),
+    ("agent.end", "", "When a second agent ends"),
 ];
 
 pub const STEPS: [(&str, &str); 4] =
@@ -153,9 +159,9 @@ impl Automation {
                 let gate = bool_of(t, "gate", false)?;
                 if gate {
                     let ok = kind == "shell"
-                        && matches!(&when, When::Event { event, .. } if event == "tool.before" || event == "prompt.before");
+                        && matches!(&when, When::Event { event, .. } if ["tool.before", "prompt.before", "turn.end"].contains(&event.as_str()));
                     if !ok {
-                        return Err(bad(t.get("gate"), "only a command before a tool or a message can block".into()));
+                        return Err(bad(t.get("gate"), "only a command before a tool or a message, or when a turn ends, can block".into()));
                     }
                 }
                 let mode = str_of(t, "mode")?;
@@ -258,6 +264,7 @@ impl Automation {
         let dot = if verbs.ends_with('"') { "" } else { "." };
         let gate = match (&self.when, self.has_gate()) {
             (When::Event { event, .. }, true) if event == "prompt.before" => " If it fails, the message is not sent.",
+            (When::Event { event, .. }, true) if event == "turn.end" => " If it ends with code 2, the agent goes on with its words.",
             (_, true) => " If it fails, the command is blocked.",
             _ => "",
         };
@@ -480,6 +487,8 @@ mod tests {
         assert!(!t.contains("event ="), "{t}");
         // A gate makes no sense on a schedule: the file says so instead of silently not blocking.
         assert!(Automation::parse(&t).unwrap_err().message.contains("can block"));
+        let end = Automation::parse("[when]\nevent = \"turn.end\"\n[[do]]\ntype = \"shell\"\nrun = \"make check\"\ngate = true\n").unwrap();
+        assert!(end.sentence().ends_with("the agent goes on with its words."), "{}", end.sentence());
     }
 
     #[test]

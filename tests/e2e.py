@@ -720,7 +720,52 @@ def mcp_http(l):
     assert ("tools/call", "Bearer t0ken", "s-1") in seen, seen
 
 
-SCENES = [(mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def events(l):
+    """The new events: a check at the end of a turn, words for the model, and the rest."""
+    def play(b):
+        msgs = b["messages"]
+        asked = next((m["content"] for m in reversed(msgs) if m["role"] == "user" and "use tools" in m["content"]), None)
+        results = [m["content"] for m in msgs if m["role"] == "tool"]
+        if asked and not results: return ("bash", {"command": "exit 7"})
+        if asked and len(results) == 1: return ("agent", {"task": "nothing"})
+        return "fine"
+    g, p = plain_folder(l, say=play)
+    autos = l.home / "config/automations"; autos.mkdir(parents=True, exist_ok=True)
+    def auto(name, event, run, gate=False):
+        (autos / f"{name}.toml").write_text(f'name = "{name}"\n[when]\nevent = "{event}"\n[[do]]\ntype = "shell"\nrun = {json.dumps(run)}\n' + ("gate = true\n" if gate else ""))
+    # A script sees only the folder: that is where it leaves its trace.
+    for e in ["tool.failed", "permission.asked", "compact.before", "compact.after", "agent.start", "agent.end", "session.end"]:
+        auto(e.replace(".", "-"), e, f"echo {e} >> seen")
+    auto("words", "prompt.before", """echo '{"additionalContext": "EXTRA-FROM-SCRIPT"}'""")
+    auto("start-words", "session.start", """echo '{"additionalContext": "EXTRA-AT-START"}'""")
+    auto("enough", "turn.end", 'n=$(cat count 2>/dev/null || echo 0); echo $((n+1)) > count; [ $n -ge 1 ] || { echo GO-ON-PLEASE >&2; exit 2; }', True)
+    l.until("read", lambda s: len(s["automations"]) == 10, 8)
+    seen = lambda: (p / "seen").read_text().split() if (p / "seen").exists() else []
+    notes = lambda s: [i["text"] for i in s["session"]["items"] if i["item"] == "note"]
+    over = lambda: l.until("the turn is over", lambda s: s["session"]["status"] == "idle")
+    say(l, "one")
+    assert "EXTRA-FROM-SCRIPT" in json.dumps(g.asked[0]) and "EXTRA-AT-START" in json.dumps(g.asked[0]), g.asked[0]
+    # Sent on once, with the script's words, then let go.
+    l.until("sent on", lambda s: s["session"]["status"] == "idle" and len(g.asked) == 2)
+    assert "GO-ON-PLEASE" in sent(g) and any("enough sent the agent on" in t for t in notes(l.state)) and (p / "count").read_text() == "2\n", sent(g)
+    # A script that always says no is given up on after five times; a broken one at once.
+    auto("enough", "turn.end", "echo MORE >&2; exit 2", True); time.sleep(2.3)
+    n = len(g.asked); say(l, "two"); l.until("given up", lambda s: s["session"]["status"] == "idle" and "after 5 tries" in "".join(notes(s)), 40)
+    assert len(g.asked) - n == 6, len(g.asked) - n
+    auto("enough", "turn.end", "exit 7", True); time.sleep(2.3)
+    n = len(g.asked); say(l, "three"); l.until("ended", lambda s: s["session"]["status"] == "idle" and "Check failed" in "".join(notes(s)))
+    assert len(g.asked) - n == 1, len(g.asked) - n
+    (autos / "enough.toml").unlink(); time.sleep(2.3)
+    # A command that fails after a question, and a second agent.
+    s = l.state["session"]["id"]; l.send("send", session=s, text="use tools", now=False); l.answer(l.ask()); over()
+    l.until("all seen", lambda s: {"permission.asked", "tool.failed", "agent.start", "agent.end"} <= set(seen()), 8)
+    assert "compact.before" not in seen() and "session.end" not in seen(), seen()
+    n = len(notes(l.state)); l.send("compact", session=s); l.until("compact", lambda s: len(notes(s)) > n and not s["session"]["compacting"])
+    l.until("seen", lambda s: "compact.before" in seen(), 8)
+    l.p.terminate(); l.p.wait(20); assert "session.end" in seen(), seen(); l.start()
+
+
+SCENES = [(events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

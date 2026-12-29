@@ -133,6 +133,10 @@ pub struct Live {
     pub stopped: bool,
     /// jcode is working on a turn. A chat can wait for the user while jcode is idle.
     pub busy: bool,
+    /// A message of the user's was handled since the daemon started: `session.end` is owed.
+    pub begun: bool,
+    /// How often in a row a check of `turn.end` has sent the agent on.
+    pub continued: u32,
     pub subs: Vec<Conn>,
     /// Goes up with every Stop. Whatever began under an older number must not act any more.
     pub stops: u64,

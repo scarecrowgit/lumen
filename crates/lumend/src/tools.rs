@@ -281,7 +281,7 @@ impl Call<'_> {
 
     /// For tools that need no permission of their own: only the user's checks look at them.
     fn gate(&self, tool: &str, subject: &str) -> Result<(), String> {
-        automations::gate(self.core, &self.who.project, &self.who.chat, "tool.before", tool, subject, None).map_err(|b| {
+        automations::gate(self.core, &self.who.project, &self.who.chat, "tool.before", tool, subject, None).map(drop).map_err(|b| {
             let text = format!("Blocked. {} Stopped by the user's check \"{}\". Do not try to get around this.", b.reason, b.name);
             let target = format!("{tool} {subject}");
             self.core.chat(&self.who.chat, |c| c.items.push(Item::Blocked { target, reason: b.reason, by_name: b.name, by_path: b.path }));
@@ -342,6 +342,7 @@ impl Call<'_> {
         };
         let why = [why, card.reason].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
         self.reply.say_if_late("Waiting for the user. End your turn. The result will arrive as a new message.".into());
+        automations::fire(self.core, &self.who.project, &self.who.chat, "permission.asked", tool, subject, path);
         let ans = ask(self.core, &self.who.chat, Some(self.who.stops), |id| Item::Ask {
             id,
             title: card.title,
@@ -592,6 +593,9 @@ impl Call<'_> {
             set_detail(i, Detail::Text { text: shown });
         });
         automations::fire(self.core, &self.who.project, &self.who.chat, "tool.after", "bash", &line, None);
+        if failed && code.is_some() {
+            automations::fire(self.core, &self.who.project, &self.who.chat, "tool.failed", "bash", &line, None);
+        }
         let mut res = cut(&out, 30_000);
         match code {
             Some(0) => {}
@@ -773,7 +777,9 @@ impl Call<'_> {
         }
         let tag = kind.as_ref().map_or("", |k| k.name.as_str());
         let row = self.row("Agent", task.lines().next().unwrap_or(""), tag, Detail::Steps { steps: vec![] });
+        automations::fire(self.core, &self.who.project, &self.who.chat, "agent.start", "", &task, None);
         let r = crate::turn::subagent(self.core, self.who, row, &task, kind).map_err(|e| format!("{e:#}"));
+        automations::fire(self.core, &self.who.project, &self.who.chat, "agent.end", "", &task, None);
         BUSY.fetch_sub(1, Ordering::SeqCst);
         let last = r.as_ref().unwrap_or_else(|e| e).clone();
         self.done(row, r.is_ok(), |i| {
@@ -813,6 +819,11 @@ pub fn call(core: &Arc<Core>, who: &Caller, id: &str, name: &str, input: &Value)
         "read" | "write" | "edit" => text(input, "path"),
         _ => "",
     };
+    // Refused or stopped is not failed.
+    if r.as_ref().is_err_and(|e| !["Blocked.", "The user did not allow", "This agent may not", STOPPED].iter().any(|d| e.starts_with(d))) {
+        let path = Some(what).filter(|p| name != "bash" && !p.is_empty());
+        automations::fire(core, &who.project, &who.chat, "tool.failed", name, what, path);
+    }
     c.reply.finish(format!("{name} {what}").trim(), r);
 }
 
