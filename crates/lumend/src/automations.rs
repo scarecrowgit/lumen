@@ -88,10 +88,11 @@ pub fn gate(core: &Arc<Core>, project: &str, chat: &str, event: &str, tool: &str
     }
     let mut context = vec![];
     for (view, a) in library::listening(&lib, event, tool) {
-        if a.has_gate() && a.matches(subject, path) {
-            if let Some((reason, _)) = chain(core, &view.path, &a, &ev, &mut context) {
-                return Err(Stop { reason, name: a.name, path: view.path.clone() });
-            }
+        if a.has_gate()
+            && a.matches(subject, path)
+            && let Some((reason, _)) = chain(core, &view.path, &a, &ev, &mut context)
+        {
+            return Err(Stop { reason, name: a.name, path: view.path.clone() });
         }
     }
     Ok(context)

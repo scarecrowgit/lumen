@@ -691,8 +691,9 @@ pub fn project_files(project: &Path) -> BTreeMap<String, String> {
             walk(dir, project, &mut beside, 3);
             out.extend(beside);
         }
+        let dir = file.parent().unwrap_or(project).display().to_string();
         for (_, line) in crate::invoke::commands_in(&fs::read_to_string(&file).unwrap_or_default()) {
-            for w in line.split_whitespace() {
+            for w in line.replace("${CLAUDE_PROJECT_DIR}", ".").replace("${CLAUDE_SKILL_DIR}", &dir).split_whitespace() {
                 named(project, w, project, &mut out);
             }
         }

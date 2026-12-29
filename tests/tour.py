@@ -485,7 +485,25 @@ def gone(s):
     assert [i["text"] for i in s.state["session"]["items"] if i["item"] == "user"] == ["hello", "hello again"], s.state["session"]["items"]
 
 
-FLOWS = {"drafts": (drafts, {}), "asking": (asking, {}), "rules": (rules, {}), "far": (far, {}), "heavy": (heavy, {"before": seed_heavy}), "gone": (gone, {}), "back": (back, {}), "small": (small, {"w": 760}), "untrusted": (untrusted, {}), "address": (address, {"args": ()}), "menus": (menus, {}), "copying": (copying, {}), "moving": (moving, {"LUMEN_REDUCED_MOTION": "0", "LUMEN_DEMO_PACE": "1"}), "models": (models, {}), "update": (update, {"before": old_daemon}), "quick": (quick, {}), "folder": (folder, {"before": portal, "args": ()}), "no_portal": (no_portal, {"args": ()}), "typing": (typing, {}), "long": (long, {"before": seed_long}), "start": (start, {}), "story": (story, {}), "library": (library, {}), "autos": (autos, {}), "narrow": (narrow, {"w": 760})}
+def taught(s):
+    """What files teach the agent: commands in the `/` menu, kinds of agents, output styles."""
+    for path, text in {
+        ".claude/commands/fix/issue.md": "---\ndescription: Fix an issue\nargument-hint: [number]\n---\nFix issue $0.\n",
+        ".claude/agents/looker.md": "---\nname: looker\ndescription: Reads code and reports, changes nothing\ntools: Read, Grep\n---\nYou only look.\n",
+        ".claude/output-styles/short.md": "---\nname: Short\ndescription: Few words, no preamble\n---\nAnswer in few words.\n",
+    }.items():
+        f = s.project / path; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text)
+    s.ready(); s.until("read", lambda x: x["agents"] and x["styles"] and any(i["name"] == "fix:issue" for i in x["library"]))
+    s.click(700, 830); s.type("/fix"); time.sleep(0.3); s.shot("t-slash"); s.key("a", "ctrl"); s.type("/"); time.sleep(0.3); s.shot("t-all"); s.key("a", "ctrl")
+    s.type("/style short"); s.key("Return"); s.until("chosen", lambda x: x["style"] == "Short")
+    s.type("/style"); s.key("Return"); time.sleep(0.4); s.shot("t-style")
+    s.click(400, 270); s.until("none", lambda x: x["style"] == ""); time.sleep(0.3); s.shot("t-style-none")
+    s.go("instructions"); time.sleep(0.4); s.mouse.move(700, 600); [s.mouse.wheel(4000) for _ in range(6)]; time.sleep(0.8); s.shot("t-list")
+    s.go("chat"); s.click(700, 830); s.type("/review the api"); s.key("Return"); s.chat("idle"); s.shot("t-review")
+    assert [i["text"] for i in s.state["session"]["items"] if i["item"] == "user"] == ["/review the api"], s.state["session"]["items"]
+
+
+FLOWS = {"taught": (taught, {}), "drafts": (drafts, {}), "asking": (asking, {}), "rules": (rules, {}), "far": (far, {}), "heavy": (heavy, {"before": seed_heavy}), "gone": (gone, {}), "back": (back, {}), "small": (small, {"w": 760}), "untrusted": (untrusted, {}), "address": (address, {"args": ()}), "menus": (menus, {}), "copying": (copying, {}), "moving": (moving, {"LUMEN_REDUCED_MOTION": "0", "LUMEN_DEMO_PACE": "1"}), "models": (models, {}), "update": (update, {"before": old_daemon}), "quick": (quick, {}), "folder": (folder, {"before": portal, "args": ()}), "no_portal": (no_portal, {"args": ()}), "typing": (typing, {}), "long": (long, {"before": seed_long}), "start": (start, {}), "story": (story, {}), "library": (library, {}), "autos": (autos, {}), "narrow": (narrow, {"w": 760})}
 
 
 def play(name):

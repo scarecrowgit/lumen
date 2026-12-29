@@ -97,7 +97,7 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
         }
     }
     if let Some((path, text)) = &lib.style {
-        let changed = chat.is_some_and(|c| c.jcode != "" && c.sent.get(path) != Some(text));
+        let changed = chat.is_some_and(|c| !c.jcode.is_empty() && c.sent.get(path) != Some(text));
         let why = if changed { "Changed. Sent with your next message." } else { "Output style" };
         inst.push(item(paths::tilde(path), tokens(text), why, path));
     }
