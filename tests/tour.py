@@ -503,7 +503,40 @@ def taught(s):
     assert [i["text"] for i in s.state["session"]["items"] if i["item"] == "user"] == ["/review the api"], s.state["session"]["items"]
 
 
-FLOWS = {"taught": (taught, {}), "drafts": (drafts, {}), "asking": (asking, {}), "rules": (rules, {}), "far": (far, {}), "heavy": (heavy, {"before": seed_heavy}), "gone": (gone, {}), "back": (back, {}), "small": (small, {"w": 760}), "untrusted": (untrusted, {}), "address": (address, {"args": ()}), "menus": (menus, {}), "copying": (copying, {}), "moving": (moving, {"LUMEN_REDUCED_MOTION": "0", "LUMEN_DEMO_PACE": "1"}), "models": (models, {}), "update": (update, {"before": old_daemon}), "quick": (quick, {}), "folder": (folder, {"before": portal, "args": ()}), "no_portal": (no_portal, {"args": ()}), "typing": (typing, {}), "long": (long, {"before": seed_long}), "start": (start, {}), "story": (story, {}), "library": (library, {}), "autos": (autos, {}), "narrow": (narrow, {"w": 760})}
+def turns(s):
+    """Plan, question, `!`, /btw, /goal, /loop, the queue and token use, through the field and the cards."""
+    s.ready(mode="work-in-folder")
+    items = lambda x, kind: [i for i in x["session"]["items"] if i["item"] == kind]
+    quiet = lambda x: x["session"]["status"] == "idle"
+    said = lambda x: [i["text"] for i in items(x, "user")]
+    field = lambda t: (s.click(700, 830), s.key("a", "ctrl"), s.type(t), s.key("Return"))
+    s.send("send", session=None, text="hello", now=False); s.chat("idle"); id = s.state["sessions"][0]["id"]; s.click(100, 322); time.sleep(0.5)
+    field("!ls app"); s.until("ran", lambda x: any(i["tag"] == "by you" and i["state"] == "done" for i in items(x, "tool")))
+    s.click(700, 830); s.type("!echo typed"); time.sleep(0.3); s.shot("t-bang"); s.key("a", "ctrl"); s.key("BackSpace")
+    field("/plan RAW " + json.dumps([["plan", {"text": "## Plan\n\n1. Read `app/api.py`.\n2. Count the timeout from the last request."}]]))
+    s.until("a plan", lambda x: items(x, "plan") and quiet(x) and x["session"]["mode"] == "plan"); time.sleep(0.6); s.shot("t-plan")
+    s.click(*PLAN_ASK); s.until("started", lambda x: x["session"]["mode"] == "ask-first" and said(x)[-1] == "Go ahead with the plan." and quiet(x)); time.sleep(0.6); s.shot("t-planned")
+    s.send("send", session=id, text="RAW " + json.dumps([["ask_user", {"question": "Which store should sessions use?", "options": [{"label": "Files", "description": "As now"}, {"label": "SQLite", "description": "One file, safe writes"}], "multiple": True}]]), now=False)
+    s.until("a question", lambda x: items(x, "question") and quiet(x)); time.sleep(0.6); s.shot("t-question")
+    s.click(*SECOND); s.click(*FIRST); time.sleep(0.4); s.shot("t-ticked"); s.click(*SEND); s.until("answered", lambda x: said(x)[-1] == "Files\nSQLite" and quiet(x)); time.sleep(0.6); s.shot("t-answered")
+    field("/btw what did we decide?"); s.until("an answer", lambda x: (x["session"]["side"] or {}).get("done")); time.sleep(0.4); s.shot("t-btw")
+    field("/usage"); time.sleep(0.6); s.shot("t-usage"); s.key("Escape")
+    s.send("set_mode", session=id, mode="work-in-folder"); s.send("close_side", session=id)
+    field("Run something slow"); s.until("busy", lambda x: x["session"]["status"] == "working")
+    field("/goal the steps end"); field("/loop 5m check the build"); field("later one"); field("later two")
+    s.until("all of it", lambda x: x["session"]["goal"] and x["session"]["repeat"] and x["session"]["queue"] == ["later one", "later two"]); time.sleep(0.4); s.shot("t-above")
+    s.key("a", "ctrl"); s.key("BackSpace"); s.key("Up"); s.until("taken back", lambda x: x["session"]["queue"] == ["later one"])
+    s.key("a", "ctrl"); s.key("c", "ctrl"); assert s.tool("wl-paste", "-n").stdout == "later two"
+    s.key("BackSpace"); field("/goal clear"); field("/loop stop"); s.until("cleared", lambda x: not x["session"]["goal"] and not x["session"]["repeat"])
+    s.until("done", lambda x: quiet(x) and not x["session"]["queue"], 60)
+    s.click(530, 853); time.sleep(0.4); s.shot("t-modes"); s.key("Escape")
+
+
+# Buttons of the cards, as the pictures of `turns` show them.
+PLAN_ASK, FIRST, SECOND, SEND = (700, 600), (500, 500), (500, 546), (490, 600)
+
+
+FLOWS = {"turns": (turns, {}), "taught": (taught, {}), "drafts": (drafts, {}), "asking": (asking, {}), "rules": (rules, {}), "far": (far, {}), "heavy": (heavy, {"before": seed_heavy}), "gone": (gone, {}), "back": (back, {}), "small": (small, {"w": 760}), "untrusted": (untrusted, {}), "address": (address, {"args": ()}), "menus": (menus, {}), "copying": (copying, {}), "moving": (moving, {"LUMEN_REDUCED_MOTION": "0", "LUMEN_DEMO_PACE": "1"}), "models": (models, {}), "update": (update, {"before": old_daemon}), "quick": (quick, {}), "folder": (folder, {"before": portal, "args": ()}), "no_portal": (no_portal, {"args": ()}), "typing": (typing, {}), "long": (long, {"before": seed_long}), "start": (start, {}), "story": (story, {}), "library": (library, {}), "autos": (autos, {}), "narrow": (narrow, {"w": 760})}
 
 
 def play(name):

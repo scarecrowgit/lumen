@@ -157,6 +157,8 @@ fn text(m: &Value) -> String {
 
 /// jcode puts "[time] " in front of messages.
 fn bare(s: &str) -> &str {
+    // What the user ran by hand stands in front of their words.
+    let s = s.rsplit_once("\n</user_commands>\n\n").map_or(s, |x| x.1);
     match s.strip_prefix('[').and_then(|r| r.split_once("] ")) {
         Some((t, r)) if t.contains('T') || t.starts_with("tool timing") => r,
         _ => s,
