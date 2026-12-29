@@ -227,7 +227,7 @@ fn plan(req: &Value) -> Say {
     }
     // For the tests: `RAW [["bash", {"command": "ls"}], …]` makes exactly these calls.
     if let Some(list) = ms.get(at).map(text).as_deref().map(bare).and_then(|t| t.strip_prefix("RAW ")).and_then(|t| serde_json::from_str::<Vec<(String, Value)>>(t).ok()) {
-        const NAMES: [&str; 10] = ["read", "search", "write", "edit", "bash", "job", "web_fetch", "ask_user", "agent", "skill"];
+        const NAMES: [&str; 11] = ["read", "search", "write", "edit", "bash", "job", "web_fetch", "ask_user", "agent", "skill", "plan"];
         return match list.get(n).and_then(|(t, a)| Some((*NAMES.iter().find(|x| *x == t)?, a.clone()))) {
             Some((t, a)) => call("", t, a),
             None => say(&format!("RESULTS {}", serde_json::to_string(&results).unwrap_or_default())),

@@ -223,6 +223,7 @@ impl Shell {
             Item::User { text, at_ms, .. } => self.said(n, text, at_ms, cx),
             Item::Text { text } => markdown::view(&text).into_any_element(),
             Item::Note { text } => div().small().muted().child(select::text(text)).into_any_element(),
+            Item::Plan { text } => self.plan_card(n, text, cx),
             Item::Automation { name, path, word, took_ms } => {
                 let word = if word == "Passed" { String::new() } else { format!(" · {word}") };
                 row()
@@ -452,6 +453,7 @@ impl Shell {
                 Mode::AskFirst => "It asks before edits and commands.",
                 Mode::WorkInFolder => "It edits and runs commands here, and asks before using the network.",
                 Mode::RunOnItsOwn => "It works on its own and asks before leaving this folder.",
+                Mode::Plan => "It reads and plans, and changes nothing until you agree.",
             };
             let name = self.project_name();
             let demo = self.s.connection.scripted;

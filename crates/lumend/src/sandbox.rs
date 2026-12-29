@@ -154,6 +154,12 @@ fn project_home(project: &Path) -> PathBuf {
 }
 
 pub fn command(job: &Job) -> Result<Command> {
+    command_with(job, false)
+}
+
+/// `read_only`: the project cannot be written, its `.git` neither.
+pub fn command_with(job: &Job, read_only_project: bool) -> Result<Command> {
+    let bind = if read_only_project { "--ro-bind" } else { "--bind" };
     let bwrap = bwrap().context("bubblewrap (bwrap) is not installed")?;
     let project = fs::canonicalize(job.project).with_context(|| format!("no folder {}", job.project.display()))?;
     let home = paths::home();
@@ -186,13 +192,13 @@ pub fn command(job: &Job) -> Result<Command> {
         false => c.arg("--bind").arg(&phome).arg(&home),
     };
     c.arg("--ro-bind-try").arg(home.join(".gitconfig")).arg(home.join(".gitconfig"));
-    c.arg("--bind").arg(&project).arg(&project);
+    c.arg(bind).arg(&project).arg(&project);
     let mut read_only = vec![".lumen", ".claude", ".mcp.json"];
     let mut frozen: Vec<PathBuf> = vec![];
     match worktree_git(&project) {
         // Commits of a worktree land in the main repository's `.git`.
         Some(git) => {
-            c.arg("--bind").arg(&git).arg(&git);
+            c.arg(bind).arg(&git).arg(&git);
             frozen.extend([git.join("hooks"), git.join("config"), git.join("config.worktree")]);
             // `gitdir: …` could be pointed at a folder of the model's own.
             read_only.push(".git");
@@ -201,7 +207,7 @@ pub fn command(job: &Job) -> Result<Command> {
             let git = project.join(".git");
             if git.is_dir() && !git.is_symlink() {
                 // A mount of its own: it cannot be renamed away with its read-only parts.
-                c.arg("--bind").arg(&git).arg(&git);
+                c.arg(bind).arg(&git).arg(&git);
                 module_files(&git.join("modules"), 3, &mut frozen);
             }
             read_only.extend([".git/hooks", ".git/config", ".git/config.worktree"]);

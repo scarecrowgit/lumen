@@ -74,6 +74,7 @@ pub struct Shell {
     pub folded: std::collections::HashMap<u64, bool>,
     pub ticking: bool,
     pub instead: Entity<Editor>,
+    pub cards: crate::cards::Cards,
     pub editing: Option<crate::said::Editing>,
     /// (chat, row) of a rewind that waits for a word about the files.
     pub going_back: Option<(String, usize)>,
@@ -193,6 +194,7 @@ impl Shell {
             folded: Default::default(),
             ticking: false,
             instead: line("For example: only check that it compiles", cx),
+            cards: crate::cards::Cards::new(window, cx),
             editing: None,
             going_back: None,
             copied: None,

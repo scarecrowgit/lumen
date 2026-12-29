@@ -7,7 +7,7 @@ use lumen_proto::{client, *};
 const HELP: &str = "lumen                 open the window
 lumen --demo          the same with a sample project and a scripted model
 lumen run \"…\"         ask in the current folder and print the answer
-      --mode MODE     ask-first, work-in-folder or run-on-its-own
+      --mode MODE     ask-first, work-in-folder, run-on-its-own or plan
       --json          print events as JSON lines; questions are answered with no
 lumen doctor          check jcode, the sandbox and the model connection
 lumen stop            stop the background process";
@@ -69,7 +69,11 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
             }
             anyhow::ensure!(!s.connection.models.is_empty(), "no model is connected. Open the window once: lumen");
             tx.send(&Request::OpenSession { session: String::new() })?;
-            tx.send(&Request::Send { session: None, text: text.clone(), now: false })?;
+            // Plan mode holds from the first tool call, so it comes with the message.
+            tx.send(&match mode {
+                Some(Mode::Plan) => Request::Plan { session: None, text: text.clone() },
+                _ => Request::Send { session: None, text: text.clone(), now: false },
+            })?;
             sent = true;
             continue;
         }
@@ -79,7 +83,7 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
             for (name, _, why) in &c.guards_off {
                 eprintln!("  {name} is not active. {why}");
             }
-            if let Some(m) = mode {
+            if let Some(m) = mode.filter(|m| *m != Mode::Plan) {
                 tx.send(&Request::SetMode { session: Some(id.clone()), mode: m })?;
             }
         }
@@ -114,6 +118,7 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
                 }
                 Item::Blocked { target, reason, by_name, .. } => eprintln!("  Blocked {target}: {reason} {by_name}"),
                 Item::Note { text } => eprintln!("  {text}"),
+                Item::Plan { text } => println!("{text}"),
                 Item::Ask { state: AskState::Pending, .. } => break,
                 _ => {}
             }

@@ -776,7 +776,42 @@ def built_in(l):
     assert not l.state["library"] or all(i["command"] for i in l.state["library"]), l.state["library"]
 
 
-SCENES = [(built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def plan_mode(l):
+    """Planning changes nothing, whatever is allowed; the plan is agreed to; a rewind past it takes it away."""
+    l.ready(); api = l.project / "app/api.py"; was = api.read_text()
+    l.send("set_rules", rules=[{"folder": "", "action": "edit", "matches": "**", "decision": "allow"}, {"folder": "", "action": "command", "matches": "touch", "decision": "allow"}])
+    calls = [["bash", {"command": "ls app"}], ["bash", {"command": "touch planted"}], ["write", {"path": "app/api.py", "content": "x"}], ["web_fetch", {"url": "https://example.com/"}], ["bash", {"command": "curl x", "network": True, "reason": "r"}], ["plan", {"text": "1. Change `app/api.py`."}]]
+    l.send("plan", session=None, text="RAW " + json.dumps(calls))
+    s = l.until("the plan", lambda s: s["session"]["id"] and s["session"]["status"] == "idle" and s["session"]["items"][-1].get("text", "").startswith("RESULTS ") and s["session"], 60)
+    r = json.loads(s["items"][-1]["text"][8:])
+    assert s["mode"] == "plan" and "api.py" in r[0] and all("Plan mode" in x for x in r[1:5]) and "The user sees the plan" in r[5], r
+    assert not [i for i in s["items"] if i["item"] == "ask"] and not (l.project / "planted").exists() and api.read_text() == was, l.show()
+    assert [i["text"] for i in s["items"] if i["item"] == "plan"] == ["1. Change `app/api.py`."], l.show()
+    assert l.state["default_mode"] == "ask-first", "only this chat plans"
+    id = s["id"]
+    l.send("set_mode", session=id, mode="work-in-folder"); r = raw(l, ["bash", {"command": "touch planted"}], ["plan", {"text": "late"}])
+    assert (l.project / "planted").exists() and "not in plan mode" in r[1], r
+    l.send("rewind", session=id, item=0, files=False, text=None); l.until("the plan is gone", lambda s: not s["session"]["items"] and s["session"]["mode"] == "work-in-folder")
+
+
+def plan_words(l):
+    """What the model is told: one line when plan mode comes and goes, the tool only while it is on, the system prompt never changes."""
+    from gateway import Gateway, model
+    g = Gateway(list=lambda: [model("m/one", context_length=100000)]); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    tools = lambda: {t["function"]["name"] for t in g.asked[-1]["tools"]}
+    last = lambda: json.dumps([m for m in g.asked[-1]["messages"] if m["role"] != "assistant"][-2:])
+    system = lambda: g.asked[-1]["messages"][0]["content"]
+    id = turns(l, "one"); before = system(); assert "plan" not in tools() and "Plan mode" not in last(), tools()
+    l.send("set_mode", session=id, mode="plan"); turns(l, "two", id=id); assert "plan" in tools() and "Plan mode is on" in last() and system() == before, last()
+    turns(l, "three", id=id); assert json.dumps(g.asked[-1]["messages"]).count("Plan mode is on") <= 1 and "Plan mode is on" not in last(), last()
+    l.send("set_mode", session=id, mode="ask-first"); turns(l, "four", id=id); assert "plan" not in tools() and "Plan mode is off" in last(), last()
+    # Rewound to before it was ever told: told again, and messages are still found in the history.
+    l.send("set_mode", session=id, mode="plan"); l.send("rewind", session=id, item=row(l, 1), files=False, text="other two"); l.until("sent", lambda s: said(l) == ["one", "other two"] and s["session"]["status"] == "idle" and s["session"]["items"][-1]["item"] == "text")
+    t = json.dumps(g.asked[-1]["messages"]); assert "Plan mode is on" in last() and "three" not in t, t[-1500:]
+
+
+SCENES = [plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

@@ -47,6 +47,9 @@ pub struct Mark {
     pub loaded: usize,
     /// The instructions it had, if this turn told it of new ones.
     pub sent: Option<BTreeMap<String, String>>,
+    /// The model had been told that plan mode is on.
+    #[serde(default)]
+    pub plan: bool,
 }
 
 /// A chat as it was before a rewind.
@@ -72,6 +75,7 @@ pub struct Past {
     pub sent: BTreeMap<String, String>,
     pub marks: Vec<Mark>,
     pub context: Vec<CtxSnapshot>,
+    pub told_plan: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -110,6 +114,8 @@ pub struct Chat {
     /// What the instructions looked like when the model last got them.
     pub sent: BTreeMap<String, String>,
     pub context: Vec<CtxSnapshot>,
+    /// The model had been told that plan mode is on; it is told again only when that changes.
+    pub told_plan: bool,
     pub updated_ms: u64,
     /// Started by an automation: its actions do not start other automations.
     pub from_auto: bool,

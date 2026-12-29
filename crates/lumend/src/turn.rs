@@ -91,6 +91,18 @@ pub fn send(core: &Arc<Core>, chat: &str, text: &str, now: bool) -> Result<()> {
     Ok(())
 }
 
+const PLAN_ON: &str = "Plan mode is on: change nothing. Read and think, then give your plan with the plan tool.";
+const PLAN_OFF: &str = "Plan mode is off: you may make changes again.";
+
+/// The chat's tools: the usual ones, and `plan` while it plans.
+fn tools_for(core: &Core, chat: &str, project: &str) -> Vec<Value> {
+    let mut v = tools::all(core, project, true);
+    if core.st.lock().unwrap().chats.get(chat).is_some_and(|c| c.mode == Mode::Plan) {
+        v.push(tools::plan_tool());
+    }
+    v
+}
+
 const NOT_SENT: &str = "This message was not sent";
 
 fn not_sent(b: automations::Stop) -> Item {
@@ -143,7 +155,7 @@ fn begin(core: &Arc<Core>, chat: &str, text: String, mine: bool) {
             (c.live.begun, c.live.continued) = (true, 0);
             c.turn += 1;
             c.items.push(Item::User { text: text.clone(), turn: c.turn, at_ms: now_ms() });
-            c.marks.push(Mark { turn: c.turn, files: c.files.len(), loaded: c.loaded.len(), sent: None });
+            c.marks.push(Mark { turn: c.turn, files: c.files.len(), loaded: c.loaded.len(), sent: None, plan: c.told_plan });
             // One message after a rewind it can still be undone, not later.
             if let Some(old) = c.past.take_if(|p| c.turn > p.from).and_then(|p| p.conn) {
                 old.close();
@@ -228,9 +240,15 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
         }
     });
     // Beside the message, not in it: it must stay findable in the history.
-    let note = news.into_iter().chain(extra).collect::<Vec<_>>().join("\n\n");
+    // A change into or out of plan mode is told once.
+    let (planning, told) = core.chat(chat, |c| (c.mode == Mode::Plan, c.told_plan)).context("The chat is gone")?;
+    let line = (planning != told).then_some(if planning { PLAN_ON } else { PLAN_OFF });
+    let note = news.into_iter().chain(extra).chain(line.map(str::to_owned)).collect::<Vec<_>>().join("\n\n");
     conn.send(&body, Some(note.as_str()).filter(|n| !n.is_empty()))?;
-    core.chat(chat, |c| c.told.clear());
+    core.chat(chat, |c| {
+        c.told.clear();
+        c.told_plan = planning;
+    });
     Ok(())
 }
 
@@ -256,7 +274,7 @@ pub fn tune(core: &Core, chat: &str, conn: Option<&Conn>) -> Result<()> {
 /// The chat's connection to jcode, made or renewed. Tools are set every time it is new.
 fn connection(core: &Arc<Core>, chat: &str, project: &str) -> Result<Conn> {
     let (old, sid) = core.chat(chat, |c| (c.live.conn.clone(), c.jcode.clone())).context("The chat is gone")?;
-    let defs = tools::all(core, project, true);
+    let defs = tools_for(core, chat, project);
     if let Some(c) = old
         && core.engine.lock().unwrap().as_mut().is_some_and(|e| e.alive())
         && c.tools(&defs).is_ok()
@@ -278,7 +296,7 @@ fn connection(core: &Arc<Core>, chat: &str, project: &str) -> Result<Conn> {
 
 /// From now on the chat talks to jcode over `conn`, which has the session `sid` open.
 fn adopt(core: &Arc<Core>, chat: &str, project: &str, sid: String, conn: Conn, rx: mpsc::Receiver<Value>) -> Result<()> {
-    conn.tools(&tools::all(core, project, true))?;
+    conn.tools(&tools_for(core, chat, project))?;
     tune(core, chat, Some(&conn))?;
     core.chat(chat, |c| {
         c.jcode = sid;
@@ -634,6 +652,8 @@ pub fn compact(core: &Arc<Core>, chat: &str) -> Result<()> {
         c.live.compacting = false;
         // Rules and skills sent as messages are summed up now: send them again when needed.
         c.loaded.clear();
+        // The summary may have lost that plan mode is on.
+        c.told_plan &= c.mode != Mode::Plan;
         c.marks.iter_mut().for_each(|m| m.loaded = 0);
         c.items.push(Item::Note {
             text: match &r {
@@ -707,6 +727,7 @@ fn retell(items: &[Item], window: u32) -> String {
             Item::User { text, .. } => format!("User: {text}"),
             Item::Text { text } => format!("Assistant: {text}"),
             Item::Tool { verb, target, count, .. } => format!("[{}]", format!("{verb} {target} {count}").trim()),
+            Item::Plan { text } => format!("Assistant's plan:\n{text}"),
             _ => continue,
         };
         n += t.len();
@@ -777,6 +798,7 @@ fn trim(c: &mut Chat, n: usize, from: u32, fresh: bool) {
     c.turn = from.saturating_sub(1);
     c.context.retain(|s| s.label.strip_prefix("Turn ").and_then(|l| l.split(':').next()?.parse::<u32>().ok()).is_none_or(|t| t < from));
     c.turn_label = c.context.first().map(|s| s.label.clone()).unwrap_or_default();
+    c.told_plan = !fresh && c.marks.iter().find(|m| m.turn >= from).is_some_and(|m| m.plan);
     if fresh {
         (c.files, c.loaded, c.marks) = Default::default();
     } else if let Some(i) = c.marks.iter().position(|m| m.turn >= from) {
@@ -836,6 +858,7 @@ pub fn rewind(core: &Arc<Core>, chat: &str, n: usize, files: bool, text: Option<
             sent: c.sent.clone(),
             marks: c.marks.clone(),
             context: c.context.clone(),
+            told_plan: c.told_plan,
         };
         if let Some(older) = c.past.replace(Box::new(was)).and_then(|p| p.conn) {
             older.close();
@@ -875,6 +898,7 @@ pub fn undo_rewind(core: &Arc<Core>, chat: &str) -> Result<()> {
         (c.title, c.items, c.jcode, c.told) = (p.title, p.items, p.jcode, p.told);
         (c.turn, c.turn_label, c.edits, c.context) = (p.turn, p.turn_label, p.edits, p.context);
         (c.files, c.loaded, c.sent, c.marks) = (p.files, p.loaded, p.sent, p.marks);
+        c.told_plan = p.told_plan;
         (left, leave(c))
     });
     if let Some((conn, jobs)) = old {
@@ -950,6 +974,7 @@ pub fn branch(core: &Arc<Core>, chat: &str, n: Option<usize>) -> Result<String> 
             sent: c.sent.clone(),
             marks: c.marks.clone(),
             context: c.context.clone(),
+            told_plan: c.told_plan,
             updated_ms: now_ms(),
             ..Default::default()
         };
@@ -1015,8 +1040,8 @@ mod tests {
             sent: [("p".to_owned(), "new".to_owned())].into(),
             marks: vec![
                 Mark { turn: 1, ..Default::default() },
-                Mark { turn: 2, files: 1, loaded: 0, sent: None },
-                Mark { turn: 3, files: 2, loaded: 1, sent: Some([("p".to_owned(), "old".to_owned())].into()) },
+                Mark { turn: 2, files: 1, loaded: 0, sent: None, plan: true },
+                Mark { turn: 3, files: 2, loaded: 1, sent: Some([("p".to_owned(), "old".to_owned())].into()), plan: false },
             ],
             ..Default::default()
         };
@@ -1024,6 +1049,7 @@ mod tests {
         trim(&mut c, 2, 2, false);
         assert_eq!((c.items.len(), c.turn, c.turn_label.as_str(), c.context.len()), (2, 1, "Turn 1: x", 1));
         assert_eq!((c.files.len(), c.loaded.len(), c.marks.len(), c.sent["p"].as_str()), (1, 0, 1, "old"));
+        assert!(c.told_plan, "what the model had been told by then");
         trim(&mut c, 0, 1, true);
         assert_eq!((c.title.as_str(), c.turn, c.files.len(), c.marks.len()), ("", 0, 0, 0));
     }

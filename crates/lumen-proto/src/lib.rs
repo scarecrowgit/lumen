@@ -20,15 +20,18 @@ pub enum Mode {
     AskFirst,
     WorkInFolder,
     RunOnItsOwn,
+    /// Nothing is changed until the user agrees to a plan.
+    Plan,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::AskFirst, Mode::WorkInFolder, Mode::RunOnItsOwn];
+    pub const ALL: [Mode; 4] = [Mode::AskFirst, Mode::WorkInFolder, Mode::RunOnItsOwn, Mode::Plan];
     pub fn name(self) -> &'static str {
         match self {
             Mode::AskFirst => "Ask first",
             Mode::WorkInFolder => "Work in folder",
             Mode::RunOnItsOwn => "Run on its own",
+            Mode::Plan => "Plan",
         }
     }
     pub fn about(self) -> &'static str {
@@ -38,6 +41,7 @@ impl Mode {
                 "Edits files and runs commands in this folder. Asks for network access or anything outside."
             }
             Mode::RunOnItsOwn => "Also uses the network without asking. Still asks before leaving this folder.",
+            Mode::Plan => "Reads and thinks. Changes nothing until you agree to its plan.",
         }
     }
     pub fn key(self) -> &'static str {
@@ -45,6 +49,7 @@ impl Mode {
             Mode::AskFirst => "ask-first",
             Mode::WorkInFolder => "work-in-folder",
             Mode::RunOnItsOwn => "run-on-its-own",
+            Mode::Plan => "plan",
         }
     }
     pub fn from_key(s: &str) -> Option<Mode> {
@@ -326,6 +331,10 @@ pub enum Item {
     Note {
         text: String,
     },
+    /// The plan made in plan mode, in Markdown.
+    Plan {
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -582,6 +591,8 @@ pub enum Request {
     /// An empty `session` is the new-chat screen.
     OpenSession { session: String },
     Send { session: Option<String>, text: String, now: bool },
+    /// Put the chat into plan mode and, with `text`, send it. Without a session: a new chat in plan mode.
+    Plan { session: Option<String>, text: String },
     Stop { session: String },
     StopJob { session: String, job: u32 },
     Answer { session: String, ask: u64, answer: Answer },

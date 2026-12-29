@@ -121,6 +121,9 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
 
     let mut own = tools::definitions(true);
     crate::agents::describe(&mut own, lib);
+    if chat.map_or(st.set.default_mode, |c| c.mode) == Mode::Plan {
+        own.push(tools::plan_tool());
+    }
     let own_size: u32 = own.iter().map(|t| tokens(&t.to_string())).sum();
     let mut tl = vec![item(format!("{} built-in tools", own.len() + 2), own_size + 900, "Always", "")];
     let mut from_mcp = 0;
@@ -156,7 +159,7 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
         for i in &c.items {
             let (slot, text) = match i {
                 Item::User { text, .. } => (&mut mine, text.as_str()),
-                Item::Text { text } => (&mut said, text.as_str()),
+                Item::Text { text } | Item::Plan { text } => (&mut said, text.as_str()),
                 Item::Tool { verb, detail: Detail::Text { text }, .. } if verb != "Read" => (&mut out, text.as_str()),
                 _ => continue,
             };

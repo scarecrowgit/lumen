@@ -2,6 +2,7 @@
 //! machine. `lumen --demo` plays with a sample project and a scripted model.
 
 mod automation;
+mod cards;
 mod chat;
 mod cli;
 mod commands;

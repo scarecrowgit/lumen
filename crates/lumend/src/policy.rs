@@ -272,6 +272,9 @@ pub fn decide(mode: Mode, all: &[Rule], sandbox: bool, a: &Action) -> Verdict {
     if let Some(reason) = blocked(all, a) {
         return Verdict::Block { reason };
     }
+    if mode == Mode::Plan {
+        return planning(all, sandbox, a);
+    }
     let ask = |why: &str| Verdict::Ask { why: why.into(), always: None, once: false };
     match a {
         Action::Read { secret: true, .. } => ask("Files with keys ask every time, even when a rule allows them."),
@@ -378,6 +381,52 @@ pub fn decide(mode: Mode, all: &[Rule], sandbox: bool, a: &Action) -> Verdict {
     }
 }
 
+pub const PLANNING: &str = "Plan mode: nothing is changed, and nothing outside is reached, until the plan is agreed to.";
+
+/// Plan mode: reading as in Ask first, commands that only read, and nothing else. No card can
+/// lift this and no `Allow` rule.
+fn planning(all: &[Rule], sandbox: bool, a: &Action) -> Verdict {
+    match a {
+        Action::Read { .. } => decide(Mode::AskFirst, all, sandbox, a),
+        Action::Command { command, network: false, outside: false } if sandbox && reads_only(command) => {
+            let p = parse_command(command);
+            match rules(all, RuleAction::Command, RuleDecision::Ask).find(|r| mentions(&p, command, &r.matches)) {
+                Some(r) => Verdict::Ask { why: format!("The rule for {} asks first.", r.matches), always: None, once: false },
+                None => Verdict::Allow,
+            }
+        }
+        _ => Verdict::Block { reason: PLANNING.into() },
+    }
+}
+
+/// Does every command of the line only read? A short list: what is not on it is not run while
+/// planning. The sandbox also mounts the folder read-only then, so this is not the only guard.
+pub fn reads_only(line: &str) -> bool {
+    let p = parse_command(line);
+    !p.tricky && !p.parts.is_empty() && p.parts.iter().all(|w| {
+        let args = &w[1..];
+        let has = |bad: &[&str]| args.iter().any(|a| bad.iter().any(|b| a == b || b.starts_with("--") && a.starts_with(&format!("{b}="))));
+        // `-o`, also written `-ofile` or inside `-ro`.
+        let short = |c: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+        match w[0].as_str() {
+            "ls" | "cat" | "head" | "tail" | "wc" | "grep" | "egrep" | "fgrep" | "file" | "stat" | "du" | "df" | "pwd" | "cd" | "echo" | "which" | "cut" | "tr" | "nl"
+            | "diff" | "cmp" | "realpath" | "readlink" | "basename" | "dirname" | "printenv" | "id" | "uname" | "whoami" | "true" => true,
+            "rg" => !has(&["--pre", "--hostname-bin"]),
+            "sort" => !has(&["--output", "--compress-program"]) && !short('o'),
+            "tree" => !short('o'),
+            "date" => !has(&["--set"]) && !short('s'),
+            "find" => !has(&["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]),
+            "git" => match args.first().map(String::as_str) {
+                Some("status" | "log" | "diff" | "show" | "blame" | "ls-files" | "rev-parse" | "shortlog" | "describe") => !has(&["--output", "--ext-diff"]),
+                Some("grep") => !has(&["--open-files-in-pager"]) && !short('O'),
+                Some("branch") => args[1..].iter().all(|a| matches!(a.as_str(), "-a" | "-r" | "-v" | "-vv" | "--list" | "--show-current")),
+                _ => false,
+            },
+            _ => false,
+        }
+    })
+}
+
 /// `.env`, private keys. `.env.example` is a template, not a secret.
 pub fn is_secret(name: &str) -> bool {
     // Public certificates that every Python and Node project carries along.
@@ -401,6 +450,25 @@ pub fn is_own(rel: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planning_changes_nothing_whatever_the_rules_say() {
+        let allow = |action, m: &str| Rule { folder: String::new(), action, matches: m.into(), decision: RuleDecision::Allow };
+        let rules = [allow(RuleAction::Edit, "**"), allow(RuleAction::Command, "touch"), allow(RuleAction::Network, "example.com"), allow(RuleAction::Tool, "notes__add")];
+        let cmd = |c: &str| Action::Command { command: c.into(), network: false, outside: false };
+        let plan = |a: &Action| decide(Mode::Plan, &rules, true, a);
+        let blocked = |a: &Action| matches!(plan(a), Verdict::Block { .. });
+        let edit = Action::Edit { path: "a".into(), inside: true, secret: false, own: false };
+        assert!(blocked(&edit) && blocked(&cmd("touch x")) && blocked(&Action::Fetch { host: "example.com".into() }) && blocked(&Action::Tool { name: "notes__add".into() }));
+        assert!(blocked(&Action::Command { command: "ls".into(), network: true, outside: false }) && blocked(&Action::Command { command: "ls".into(), network: false, outside: true }));
+        assert!(matches!(decide(Mode::Plan, &rules, false, &cmd("ls")), Verdict::Block { .. }));
+        assert_eq!(plan(&cmd("ls -la src | grep -n mode && git log --oneline")), Verdict::Allow);
+        assert_eq!(plan(&Action::Read { path: "a".into(), inside: true, secret: false }), Verdict::Allow);
+        assert!(matches!(plan(&Action::Read { path: "/etc/x".into(), inside: false, secret: false }), Verdict::Ask { .. }));
+        for bad in ["rm a", "ls > a", "cat a | tee b", "sed -i s/a/b/ f", "find . -delete", "find . -exec rm {} +", "sort -o a b", "sort -ro a b", "git commit -m x", "git diff --output=x", "git -c core.pager=sh log", "echo $(touch x)", "FOO=1 ls", "env touch x", "rg --pre sh x", "git branch new"] {
+            assert!(!reads_only(bad), "{bad}");
+        }
+    }
 
     fn rule(action: RuleAction, m: &str, decision: RuleDecision) -> Rule {
         Rule { folder: "/p".into(), action, matches: m.into(), decision }

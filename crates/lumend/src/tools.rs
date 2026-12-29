@@ -74,6 +74,11 @@ pub fn definitions(main: bool) -> Vec<Value> {
     v
 }
 
+/// Offered only while a chat is in plan mode.
+pub fn plan_tool() -> Value {
+    json!({"name": "plan", "description": "Give the user your plan for approval. Then end your turn.", "parameters": {"type": "object", "properties": {"text": {"type": "string", "description": "The plan, in Markdown"}}, "required": ["text"]}})
+}
+
 /// All tools of a chat: Lumen's own plus those of running MCP servers.
 pub fn all(core: &Core, project: &str, main: bool) -> Vec<Value> {
     let mut v = definitions(main);
@@ -576,8 +581,9 @@ impl Call<'_> {
 
         let tag = if !sandboxed { "outside sandbox" } else if network { "network" } else { "" };
         let cmd = if sandboxed {
+            let planning = self.core.st.lock().unwrap().chats.get(&self.who.chat).is_some_and(|c| c.mode == Mode::Plan);
             // Never falls through to a plain shell: no sandbox, no command.
-            sandbox::command(&sandbox::Job { project: Path::new(&self.who.project), line: &line, network, show: vec![], clean_home: false, env: vec![] })
+            sandbox::command_with(&sandbox::Job { project: Path::new(&self.who.project), line: &line, network, show: vec![], clean_home: false, env: vec![] }, planning)
                 .map_err(|e| format!("The sandbox did not start, so nothing ran: {e:#}"))?
         } else {
             sandbox::outside(Path::new(&self.who.project), &line)
@@ -811,6 +817,13 @@ pub fn call(core: &Arc<Core>, who: &Caller, id: &str, name: &str, input: &Value)
             let q = text(input, "question").to_owned();
             core.chat(&who.chat, |c| c.items.push(Item::Text { text: q }));
             Ok("The user sees the question. End your turn and wait for their message.".into())
+        }),
+        "plan" => c.gate(name, "").and_then(|_| {
+            let t = text(input, "text").trim().to_owned();
+            match core.chat(&who.chat, |c| (c.mode == Mode::Plan && !t.is_empty()).then(|| c.items.push(Item::Plan { text: t }))).flatten() {
+                Some(()) => Ok("The user sees the plan. End your turn and wait for their answer.".into()),
+                None => Err("The chat is not in plan mode, or the plan is empty.".into()),
+            }
         }),
         _ => c.mcp(name, input),
     };

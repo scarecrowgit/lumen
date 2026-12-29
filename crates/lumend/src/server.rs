@@ -215,18 +215,22 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
         Request::Send { session, text, now } => {
             let id = match session.filter(|s| !s.is_empty()) {
                 Some(s) => s,
-                None => {
-                    let project = view.lock().unwrap().project.clone();
-                    if project.is_empty() {
-                        bail!("Pick a folder first");
-                    }
-                    let mode = core.st.lock().unwrap().set.default_mode;
-                    let id = turn::create(core, turn::New { project, title: turn::title_of(&text), mode, from_auto: false, on_permission: String::new() });
-                    view.lock().unwrap().chat = id.clone();
-                    id
-                }
+                None => new_chat(core, view, &text)?,
             };
             turn::send(core, &id, &text, now)
+        }
+        Request::Plan { session, text } => {
+            let id = match session.filter(|s| !s.is_empty()) {
+                Some(s) => s,
+                // No task yet: as the mode menu does on a new chat.
+                None if text.trim().is_empty() => {
+                    core.with(|st| st.set.default_mode = Mode::Plan);
+                    return core.save_settings();
+                }
+                None => new_chat(core, view, &text)?,
+            };
+            core.chat(&id, |c| c.mode = Mode::Plan);
+            turn::send(core, &id, &text, false)
         }
         Request::Stop { session } => {
             turn::stop(core, &session);
@@ -298,4 +302,16 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// The chat a first message begins, in the view's folder.
+fn new_chat(core: &Arc<Core>, view: &Mutex<View>, text: &str) -> Result<String> {
+    let project = view.lock().unwrap().project.clone();
+    if project.is_empty() {
+        bail!("Pick a folder first");
+    }
+    let mode = core.st.lock().unwrap().set.default_mode;
+    let id = turn::create(core, turn::New { project, title: turn::title_of(text), mode, from_auto: false, on_permission: String::new() });
+    view.lock().unwrap().chat = id.clone();
+    Ok(id)
 }

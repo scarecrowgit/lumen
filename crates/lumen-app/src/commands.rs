@@ -30,6 +30,7 @@ pub const COMMANDS: &[Command] = &[
     c("/review", "[what]", "Look for bugs in the changes"),
     c("/security-review", "[what]", "Look for security holes in the changes"),
     c("/simplify", "[what]", "Make the changes simpler"),
+    c("/plan", "[task]", "Plan before changing anything"),
 ];
 
 /// "/goal all tests pass" → the command and "all tests pass". `None`: a message or a skill.
@@ -43,6 +44,11 @@ impl Shell {
     pub fn own_command(&mut self, name: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session_id();
         match name {
+            "/plan" => {
+                let session = self.some_session();
+                self.list.scroll_to_end();
+                self.send(Request::Plan { session, text: args.to_owned() });
+            }
             "/compact" if !session.is_empty() => self.send(Request::Compact { session }),
             "/branch" if !session.is_empty() => self.send(Request::Branch { session, item: None }),
             "/rewind" if !session.is_empty() => {
