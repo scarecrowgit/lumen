@@ -169,6 +169,8 @@ pub enum EditorEvent {
     /// Shift+Up and Shift+Down in an empty field, when [`Editor::keys`] is on.
     More,
     Less,
+    /// Paste with a picture or files in the clipboard, when [`Editor::keys`] is on.
+    Picture,
 }
 
 pub struct Editor {
@@ -354,7 +356,11 @@ impl Editor {
         }
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+        let pasted = cx.read_from_clipboard();
+        if self.keys && pasted.as_ref().is_some_and(|c| c.entries().iter().any(|e| !matches!(e, gpui::ClipboardEntry::String(_)))) {
+            return cx.emit(EditorEvent::Picture);
+        }
+        if let Some(t) = pasted.and_then(|c| c.text()) {
             let t = t.replace("\r\n", "\n");
             self.buf.insert(&if self.multiline { t } else { t.trim().replace('\n', " ") });
             self.changed(cx);

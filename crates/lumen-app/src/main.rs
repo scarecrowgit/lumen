@@ -1,6 +1,7 @@
 //! `lumen` opens the window. `lumen run "…"` asks from a terminal. `lumen doctor` checks the
 //! machine. `lumen --demo` plays with a sample project and a scripted model.
 
+mod attach;
 mod automation;
 mod cards;
 mod chat;

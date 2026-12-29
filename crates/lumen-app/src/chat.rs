@@ -191,6 +191,7 @@ impl Shell {
             EditorEvent::Back => self.next_mode(),
             EditorEvent::More => self.more_effort(1),
             EditorEvent::Less => self.more_effort(-1),
+            EditorEvent::Picture => self.paste_picture(cx),
             _ => {}
         }
         let groups: Vec<_> = self.picks(cx).iter().map(|p| p.group).collect();
@@ -233,7 +234,7 @@ impl Shell {
 
     fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text().trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && self.attached.is_empty() {
             return;
         }
         if let Some((c, args)) = commands::parse(&text) {
@@ -254,7 +255,9 @@ impl Shell {
         }
         self.composer.update(cx, |c, cx| c.set_text("", cx));
         self.list.scroll_to_end();
-        self.send(Request::Send { session: self.some_session(), text, now });
+        if let Some(r) = self.message(self.some_session(), text, now) {
+            self.send(r);
+        }
     }
 
     /// Stop the running turn. What waited in the queue is not sent any more, and not lost either.
@@ -618,6 +621,8 @@ impl Shell {
         };
         let thread = motion::enter(gpui::SharedString::from(format!("thread-{}", s.id)), col().relative().flex_1().min_h_0().child(select::Field("chat")).child(thread), 0., 8.);
         let page = col()
+            .id("chat-page")
+            .on_drop(cx.listener(|s, p: &gpui::ExternalPaths, _, cx| s.drop_files(p.paths(), cx)))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -654,7 +659,8 @@ impl Shell {
     }
 
     fn write_box(&mut self, s: &SessionView, quiet: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let draft = !self.composer.read(cx).text().trim().is_empty();
+        self.absorb(cx);
+        let draft = !self.composer.read(cx).text().trim().is_empty() || !self.attached.is_empty();
         let shell = self.composer.read(cx).text().trim_start().starts_with('!');
         let working = s.status == Status::Working;
         let asking = s.status == Status::Waiting;
@@ -681,6 +687,10 @@ impl Shell {
         if let Some(side) = &s.side {
             any = true;
             above = above.child(self.side_card(side.clone(), cx));
+        }
+        if let Some(p) = self.previews(cx) {
+            any = true;
+            above = above.child(p);
         }
         for (n, q) in s.queue.iter().enumerate() {
             any = true;

@@ -8,6 +8,7 @@
 pub mod automation;
 pub mod client;
 pub mod export;
+pub mod images;
 pub mod paths;
 
 use serde::{Deserialize, Serialize};
@@ -717,6 +718,8 @@ pub enum Request {
     UndoFile { session: String, path: String },
     UndoTurn { session: String },
     ManageChat { session: String, change: ChatChange },
+    /// [`Request::Send`] with pictures, each in base64.
+    SendImages { session: Option<String>, text: String, now: bool, images: Vec<String> },
     /// Look for words in all chats. Answered with [`Frame::Found`] to the one who asked.
     Search { text: String },
     /// What the user has said in the chats of a folder. Answered with [`Frame::History`].

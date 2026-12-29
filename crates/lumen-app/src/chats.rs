@@ -1,7 +1,7 @@
 //! A chat as a whole, in the list: its menu, its name in place, and the question before it is
 //! deleted.
 
-use gpui::{AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Subscription, Window, div, px};
+use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, Subscription, Window, div, px};
 use lumen_proto::*;
 use lumen_ui::{Editor, EditorEvent, select, *};
 

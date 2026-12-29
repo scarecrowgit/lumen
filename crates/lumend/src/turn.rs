@@ -19,6 +19,7 @@ use crate::{
     context,
     core::{Chat, Core, Mark, Past, rel},
     engine::Conn,
+    images,
     library::tokens,
     tools::{self, Caller},
 };
@@ -52,6 +53,7 @@ pub fn create(core: &Core, n: New) -> String {
 }
 
 pub fn title_of(text: &str) -> String {
+    let text = &lumen_proto::images::split(text).0;
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("New chat").trim();
     // The first sentence is usually the subject.
     let line = line.split(". ").next().unwrap_or(line).trim_end_matches('.');
@@ -83,7 +85,7 @@ pub fn send(core: &Arc<Core>, chat: &str, text: &str, now: bool) -> Result<()> {
                 c.items.push(Item::User { text: text.clone(), turn: c.turn + 1, at_ms: now_ms() });
                 ran
             });
-            let _ = conn.interject(&(ran.unwrap_or_default() + &text));
+            let _ = conn.interject_with(&(ran.unwrap_or_default() + &images::words(&text)), &images::load(&chat, &text));
         });
         return Ok(());
     }
@@ -254,7 +256,8 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
         extra.extend(automations::fire(core, &project, chat, "prompt.before", "", text, None));
     }
     let conn = connection(core, chat, &project)?;
-    let mut body = match if mine { compose(core, chat, &project, text, stops) } else { Ok(text.to_owned()) } {
+    let pictures = if mine { images::load(chat, text) } else { vec![] };
+    let mut body = match if mine { compose(core, chat, &project, &images::words(text), stops) } else { Ok(text.to_owned()) } {
         Ok(body) => body,
         // A command inside the skill failed: nothing of the message goes out.
         Err(b) => {
@@ -301,7 +304,7 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
     let (planning, told) = core.chat(chat, |c| (c.mode == Mode::Plan, c.told_plan)).context("The chat is gone")?;
     let line = (planning != told).then_some(if planning { PLAN_ON } else { PLAN_OFF });
     let note = news.into_iter().chain(extra).chain(line.map(str::to_owned)).collect::<Vec<_>>().join("\n\n");
-    conn.send(&body, Some(note.as_str()).filter(|n| !n.is_empty()))?;
+    conn.send_with(&body, Some(note.as_str()).filter(|n| !n.is_empty()), &pictures)?;
     core.chat(chat, |c| {
         c.told.clear();
         c.told_plan = planning;
@@ -877,7 +880,9 @@ fn before(core: &Arc<Core>, chat: &str, project: &str, n: usize) -> Result<Start
                 _ => None,
             })
             .collect();
-        let texts: Vec<&str> = said.iter().map(|s| s.1).collect();
+        // As they went out: without the lines that name pictures.
+        let sent: Vec<String> = said.iter().map(|s| images::words(s.1)).collect();
+        let texts: Vec<&str> = sent.iter().map(String::as_str).collect();
         let Some(at) = said.iter().position(|s| s.0 >= n) else { return Ok(Start { sid: conn.fork()?, ..Default::default() }) };
         if let Some(keep) = place(&rows, &texts, at).filter(|k| *k > 0 && *k >= summed) {
             let sid = conn.fork()?;
@@ -980,6 +985,7 @@ pub fn rewind(core: &Arc<Core>, chat: &str, n: usize, files: bool, text: Option<
     core.refresh();
     // The new text goes before anything that was sent meanwhile.
     if let Some(t) = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()) {
+        let t = images::keep(core, chat, &t, &[]).unwrap_or(t);
         core.chat(chat, |c| c.queue.insert(0, t));
     }
     release(core, chat);
@@ -1059,6 +1065,7 @@ pub fn branch(core: &Arc<Core>, chat: &str, n: Option<usize>) -> Result<String> 
     }
     let start = r?;
     let new = create(core, New { project: project.clone(), title: String::new(), mode: Mode::AskFirst, from_auto: false, on_permission: String::new() });
+    images::copy(chat, &new);
     core.with(|st| {
         let c = st.chats.get(chat)?;
         let mut copy = Chat {

@@ -16,7 +16,8 @@ pub fn said(core: &Core, project: &str) -> Vec<String> {
             .filter(|c| c.project == project)
             .flat_map(|c| &c.items)
             .filter_map(|i| match i {
-                Item::User { text, at_ms, .. } => Some((*at_ms, text.clone())),
+                // Pictures belong to their own chat.
+                Item::User { text, at_ms, .. } => Some((*at_ms, lumen_proto::images::split(text).0)).filter(|r| !r.1.is_empty()),
                 _ => None,
             })
             .collect()

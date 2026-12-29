@@ -322,12 +322,19 @@ impl Conn {
     }
 
     pub fn send(&self, text: &str, reminder: Option<&str>) -> Result<()> {
+        self.send_with(text, reminder, &[])
+    }
+    /// With pictures, as (media type, base64).
+    pub fn send_with(&self, text: &str, reminder: Option<&str>, images: &[(String, String)]) -> Result<()> {
         // jcode confirms a message only when its turn is over.
-        self.post(json!({"req": "send_message", "content": text, "system_reminder": reminder}))
+        self.post(json!({"req": "send_message", "content": text, "system_reminder": reminder, "images": images}))
     }
     /// Slip a message into the running turn at the next safe point.
     pub fn interject(&self, text: &str) -> Result<()> {
-        self.post(json!({"req": "soft_interrupt", "content": text, "urgent": false}))
+        self.interject_with(text, &[])
+    }
+    pub fn interject_with(&self, text: &str, images: &[(String, String)]) -> Result<()> {
+        self.post(json!({"req": "soft_interrupt", "content": text, "images": images, "urgent": false}))
     }
     pub fn tool_result(&self, call: &str, output: &str, failed: bool) -> Result<()> {
         let error = failed.then_some(output);

@@ -10,6 +10,8 @@ pub struct Editing {
     pub chat: String,
     pub row: usize,
     text: Entity<Editor>,
+    /// Its pictures go again with it.
+    pictures: Vec<String>,
     /// Put the files back too.
     files: bool,
     _sub: Subscription,
@@ -22,7 +24,10 @@ impl Shell {
         }
         let group: SharedString = format!("said-{n}").into();
         let still = self.session().is_some_and(|s| matches!(s.status, Status::Idle | Status::Interrupted) && !s.compacting);
-        let words = text.clone();
+        // The bubble shows the words; the pictures stand above it.
+        let (words, names) = lumen_proto::images::split(&text);
+        let pictures = crate::attach::sent(&self.session_id(), &names);
+        let text = words.clone();
         let done = self.copied == Some(n);
         let tools = row()
             .h(px(30.))
@@ -66,7 +71,8 @@ impl Shell {
         col()
             .group(group)
             .items_end()
-            .child(div().max_w(relative(0.78)).bg(surface_2()).rounded(px(14.)).px(px(16.)).py(px(11.)).body_lg().line_height(px(23.)).child(select::text(text).before("\n\n")))
+            .children(pictures)
+            .when(!text.is_empty(), |d| d.child(div().max_w(relative(0.78)).bg(surface_2()).rounded(px(14.)).px(px(16.)).py(px(11.)).body_lg().line_height(px(23.)).child(select::text(text).before("\n\n"))))
             .child(tools)
             .children(ask)
             .into_any_element()
@@ -129,6 +135,7 @@ impl Shell {
             self.list.remeasure_items(e.row..e.row + 1);
         }
         self.going_back = None;
+        let (text, pictures) = lumen_proto::images::split(&text);
         let editor = cx.new(|cx| {
             let mut e = Editor::message("", cx);
             e.set_text(text, cx);
@@ -144,7 +151,7 @@ impl Shell {
             _ => {}
         });
         window.focus(&editor.focus_handle(cx), cx);
-        self.editing = Some(Editing { chat: self.session_id(), row: n, text: editor, files: true, _sub: sub });
+        self.editing = Some(Editing { chat: self.session_id(), row: n, text: editor, pictures, files: true, _sub: sub });
         self.list.remeasure_items(n..n + 1);
         cx.notify();
     }
@@ -159,7 +166,7 @@ impl Shell {
 
     fn send_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = &self.editing else { return };
-        let text = e.text.read(cx).text().trim().to_owned();
+        let text = lumen_proto::images::join(e.text.read(cx).text(), &e.pictures);
         if text.is_empty() {
             return;
         }
@@ -176,8 +183,10 @@ impl Shell {
         let files = self.touched(n).len();
         let e = self.editing.as_ref().unwrap();
         let on = e.files;
+        let pictures = crate::attach::sent(&e.chat, &e.pictures).map(|p| p.justify_start().px(px(16.)).pt(px(12.)));
         col()
             .w_full()
+            .children(pictures)
             .border_1()
             .border_color(line_3())
             .rounded(px(14.))

@@ -135,6 +135,17 @@ fn reply(out: &Mutex<UnixStream>, frame: &Frame) {
     }
 }
 
+/// A message of the user, to a chat or to a new one.
+fn send(core: &Arc<Core>, view: &Mutex<View>, session: Option<String>, text: String, now: bool, images: &[String]) -> Result<()> {
+    let id = match session.filter(|s| !s.is_empty()) {
+        Some(s) => s,
+        None => new_chat(core, view, &text)?,
+    };
+    manage::wake(core, &id);
+    let text = crate::images::keep(core, &id, &text, images)?;
+    turn::send(core, &id, &text, now)
+}
+
 fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
     match r {
         Request::Hello { protocol } => {
@@ -241,14 +252,8 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             v.chat = session;
             Ok(())
         }
-        Request::Send { session, text, now } => {
-            let id = match session.filter(|s| !s.is_empty()) {
-                Some(s) => s,
-                None => new_chat(core, view, &text)?,
-            };
-            manage::wake(core, &id);
-            turn::send(core, &id, &text, now)
-        }
+        Request::Send { session, text, now } => send(core, view, session, text, now, &[]),
+        Request::SendImages { session, text, now, images } => send(core, view, session, text, now, &images),
         Request::Plan { session, text } => {
             let id = match session.filter(|s| !s.is_empty()) {
                 Some(s) => s,
@@ -401,7 +406,7 @@ fn new_chat(core: &Arc<Core>, view: &Mutex<View>, text: &str) -> Result<String> 
         bail!("Pick a folder first");
     }
     let mode = core.st.lock().unwrap().set.default_mode;
-    let id = turn::create(core, turn::New { project, title: turn::title_of(text), mode, from_auto: false, on_permission: String::new() });
+    let id = turn::create(core, turn::New { project, title: if text.trim().is_empty() { "Picture".to_owned() } else { turn::title_of(text) }, mode, from_auto: false, on_permission: String::new() });
     view.lock().unwrap().chat = id.clone();
     Ok(id)
 }

@@ -105,6 +105,8 @@ pub struct Shell {
     /// Going back through earlier messages, and what waits for them.
     pub recall: Option<crate::history::Recall>,
     pub recall_wait: Option<crate::history::Wait>,
+    /// Pictures for the next message.
+    pub attached: Vec<std::sync::Arc<gpui::Image>>,
     pub checks: Vec<Check>,
     /// Words about something that was done, above the message field.
     pub notice: String,
@@ -239,6 +241,7 @@ impl Shell {
             command_kind: Default::default(),
             recall: None,
             recall_wait: None,
+            attached: vec![],
             checks: vec![],
             notice: String::new(),
             earlier: vec![],

@@ -985,7 +985,7 @@ def suggestion(l):
 
 
 SCENES = [suggestion, unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
-SCENES += [chats, search, export]
+SCENES += [chats, search, export, (pictures, {"REAL": "1"})]
 def meta(l, id): return next((c for c in l.state["sessions"] if c["id"] == id), None)
 
 
@@ -1047,6 +1047,43 @@ def export(l):
     os.symlink("/tmp", l.project / "away"); l.errors.clear(); l.send("export", session=id, file="away/lumen-export-test.md"); l.told("Cannot write"); assert not Path("/tmp/lumen-export-test.md").exists()
     assert l.asked("history", "history", project=str(l.project))["texts"] == ["hello one", "hello two"]
     c = l.asked("status", "status")["checks"]; assert [x["what"] for x in c][:3] == ["jcode", "Sandbox", "Model"] and all(x["ok"] for x in c), c
+
+
+def pictures(l):
+    """Pictures go to the model with their message, stay as files beside the chat, and come along with rewind and undo."""
+    import base64, struct, zlib
+    from gateway import Gateway, model
+    def png(shade): return b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d)) for t, d in ((b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 0, 0, 0, 0)), (b"IDAT", zlib.compress((b"\0" + bytes([shade]) * 4) * 4)), (b"IEND", b"")))
+    b64 = lambda b: base64.b64encode(b).decode()
+    g = Gateway(list=lambda: [model("m/one", input_modalities=["text", "image"])]); p = l.home / "plain"; p.mkdir(parents=True); (p / "shot.png").write_bytes(png(7)); (p / "big.png").write_bytes(png(1) + b"x" * 6_000_000)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"] and "shot.png" in s["files"])
+    def got():
+        parts = [x for m in g.asked[-1]["messages"] if m["role"] == "user" and isinstance(m["content"], list) for x in m["content"]]
+        return [x["image_url"]["url"] for x in parts if x["type"] == "image_url"]
+    said = lambda s: [i["text"] for i in s["session"]["items"] if i["item"] == "user"]
+    done = lambda n: l.until("turn %d" % n, lambda s: s["session"]["id"] and s["session"]["status"] == "idle" and len(said(s)) == n and s["session"]["items"][-1]["item"] != "user")
+    l.send("send_images", session=None, text="what is this", now=False, images=[b64(png(3))]); done(1); id = l.state["session"]["id"]
+    text = said(l.state)[0]; assert text.startswith("what is this\n[image: ") and text.endswith(".png]"), text
+    files = list((l.home / "data/images" / id).iterdir()); assert [f.read_bytes() for f in files] == [png(3)], files
+    assert got() == ["data:image/png;base64," + b64(png(3))], str(got())[:300]
+    assert "[image:" not in json.dumps(g.asked[-1]["messages"]) and "base64" not in (l.home / "data/chats" / f"{id}.json").read_text()
+    # Named with @, from the project; too big one is told and left out.
+    l.send("send", session=id, text="and @shot.png @big.png", now=False); done(2); assert got()[-1].endswith(b64(png(7))) and len(got()) == 2
+    assert any("big.png was not attached" in i.get("text", "") for i in l.state["session"]["items"])
+    # Refused: not a picture, too many.
+    for imgs, words in ([b64(b"hello")], "Only PNG"), ([b64(png(3))] * 11, "10 pictures"):
+        l.errors.clear(); l.send("send_images", session=id, text="x", now=False, images=imgs); l.told(words)
+    assert len(said(l.state)) == 2
+    # Back to the second message, with another text and the same picture; then undone.
+    second = [i for i, x in enumerate(l.state["session"]["items"]) if x["item"] == "user"][1]
+    mark = said(l.state)[1].split("\n")[1]; n = len(g.asked)
+    l.send("rewind", session=id, item=second, files=False, text="again\n" + mark); l.until("sent again", lambda s: said(s)[1:] == ["again\n" + mark] and s["session"]["status"] == "idle" and len(g.asked) > n and s["session"]["items"][-1]["item"] == "text")
+    assert got() == ["data:image/png;base64," + b64(png(x)) for x in (3, 7)], [x[-30:] for x in got()]
+    l.send("undo_rewind", session=id); l.until("undone", lambda s: said(s)[1].startswith("and @shot.png"))
+    # A branch keeps them; deleting a chat takes only its own.
+    l.send("branch", session=id); l.until("a branch", lambda s: s["session"]["id"] not in ("", id)); other = l.state["session"]["id"]
+    l.send("manage_chat", session=id, change={"do": "delete"}); l.until("gone", lambda s: not meta(l, id))
+    assert not (l.home / "data/images" / id).exists() and len(list((l.home / "data/images" / other).iterdir())) == 2 and (p / "shot.png").exists()
 
 
 

@@ -93,6 +93,7 @@ fn delete(core: &Arc<Core>, chat: &str) -> Result<()> {
     }
     let mut sessions = c.sessions;
     sessions.extend([c.jcode].into_iter().chain(past.map(|p| p.jcode)));
+    let _ = fs::remove_dir_all(lumen_proto::images::dir(&c.id));
     let root = data.join("jcode");
     forget_sessions(&root, &sessions);
     // The engine writes a session down once more when it notices that the turn was cut.
