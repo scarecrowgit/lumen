@@ -673,6 +673,8 @@ pub enum Request {
     /// `/loop 5m words`: send the words again and again while the chat is idle. An empty
     /// `every` ends it.
     Loop { session: Option<String>, every: String, text: String },
+    /// Drop the queued message number `at`, if it still says `text`.
+    Unqueue { session: String, at: usize, text: String },
     Stop { session: String },
     StopJob { session: String, job: u32 },
     Answer { session: String, ask: u64, answer: Answer },

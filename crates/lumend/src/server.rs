@@ -276,6 +276,10 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             };
             crate::repeat::set(core, &id, &every, &text)
         }
+        Request::Unqueue { session, at, text } => {
+            let gone = core.chat(&session, |c| (c.queue.get(at) == Some(&text)).then(|| c.queue.remove(at))).flatten();
+            gone.map(drop).context("That message has been sent already")
+        }
         Request::Stop { session } => {
             turn::stop(core, &session);
             Ok(())

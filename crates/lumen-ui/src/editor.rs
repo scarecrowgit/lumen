@@ -323,7 +323,8 @@ impl Editor {
     }
 
     fn arrow(&mut self, down: bool, cx: &mut Context<Self>) {
-        if self.menu || !self.multiline {
+        // Up in an empty field has no line to go to: its owner may have a use for it.
+        if self.menu || !self.multiline || !down && self.buf.text.is_empty() {
             cx.emit(if down { EditorEvent::Down } else { EditorEvent::Up });
         } else {
             self.vertical(down, false, cx);

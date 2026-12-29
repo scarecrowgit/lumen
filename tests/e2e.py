@@ -947,7 +947,20 @@ def spent(l):
     l.send("set_model", session=id, model="m/two"); turns(l, "c", id=id); l.until("by model", lambda s: s["session"]["usage"] == [one(3), {**one(1), "model": "m/two"}])
 
 
-SCENES = [(spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def unqueue(l):
+    """A waiting message can be removed; one that changed in between is left alone."""
+    l.ready(); l.send("set_default_mode", mode="work-in-folder"); time.sleep(0.3)
+    l.send("send", session=None, text="Run something slow", now=False); l.until("busy", lambda s: s["session"]["status"] == "working")
+    id = l.state["session"]["id"]
+    for t in "one", "two", "three": l.send("send", session=id, text=t, now=False)
+    l.until("queued", lambda s: s["session"]["queue"] == ["one", "two", "three"])
+    l.send("unqueue", session=id, at=1, text="two"); l.until("removed", lambda s: s["session"]["queue"] == ["one", "three"])
+    l.send("unqueue", session=id, at=1, text="two"); l.told("has been sent already")
+    l.send("unqueue", session=id, at=1, text="three"); l.send("unqueue", session=id, at=0, text="one"); l.until("empty", lambda s: not s["session"]["queue"])
+    l.until("done", lambda s: s["session"]["status"] == "idle" and said(l) == ["Run something slow"], 40)
+
+
+SCENES = [unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

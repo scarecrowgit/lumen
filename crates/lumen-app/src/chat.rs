@@ -141,6 +141,11 @@ impl Shell {
             }
             EditorEvent::Up if n > 0 => self.picked = (self.picked + n - 1) % n,
             EditorEvent::Down if n > 0 => self.picked = (self.picked + 1) % n,
+            EditorEvent::Up if self.composer.read(cx).text().is_empty() => {
+                if let Some(last) = self.session().and_then(|s| s.queue.len().checked_sub(1)) {
+                    self.take_back(last, window, cx);
+                }
+            }
             EditorEvent::Tab if n > 0 => self.pick(self.picked, window, cx),
             EditorEvent::Submit if n > 0 => self.pick(self.picked, window, cx),
             EditorEvent::Submit => self.submit(false, window, cx),
@@ -217,6 +222,24 @@ impl Shell {
             self.instead.update(cx, |e, cx| e.set_text("", cx));
             self.send(Request::Send { session: self.some_session(), text, now: false });
         }
+    }
+
+    fn unqueue(&mut self, at: usize) -> Option<String> {
+        let text = self.session()?.queue.get(at)?.clone();
+        let session = self.session_id();
+        self.send(Request::Unqueue { session, at, text: text.clone() });
+        Some(text)
+    }
+
+    /// A message that waits goes back into the field, in front of what is there.
+    fn take_back(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.unqueue(at) else { return };
+        self.composer.update(cx, |c, cx| {
+            let draft = c.text().trim();
+            let new = if draft.is_empty() { text } else { format!("{text}\n\n{draft}") };
+            c.set_text(new, cx)
+        });
+        window.focus(&self.composer.focus_handle(cx), cx);
     }
 
     fn answer(&mut self, ask: u64, answer: Answer) {
@@ -585,9 +608,21 @@ impl Shell {
             any = true;
             above = above.child(self.side_card(side.clone(), cx));
         }
-        for q in &s.queue {
+        for (n, q) in s.queue.iter().enumerate() {
             any = true;
-            above = above.child(row().px(px(4.)).gap(px(8.)).small().muted().child(label("Next")).child(grow().truncate().child(select::text(q.clone()))));
+            let group: gpui::SharedString = format!("next-{n}").into();
+            above = above.child(
+                row()
+                    .group(group.clone())
+                    .px(px(4.))
+                    .gap(px(8.))
+                    .small()
+                    .muted()
+                    .child(label("Next"))
+                    .child(grow().truncate().child(select::text(q.clone())))
+                    .child(quiet_icon(("next-edit", n), "edit", "Take back into the field (Up)", group.clone()).on_click(cx.listener(move |s, _, w, cx| s.take_back(n, w, cx))))
+                    .child(quiet_icon(("next-drop", n), "close", "Remove", group).on_click(cx.listener(move |s, _, _, _| { s.unqueue(n); }))),
+            );
         }
         if !s.rewound.is_empty() {
             any = true;
