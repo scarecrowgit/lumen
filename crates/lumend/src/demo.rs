@@ -233,6 +233,9 @@ fn plan(req: &Value) -> Say {
             None => say(&format!("RESULTS {}", serde_json::to_string(&results).unwrap_or_default())),
         };
     }
+    if ask.contains("is this goal met") {
+        return say("yes: the script says so.");
+    }
     let has = |w: &[&str]| w.iter().any(|w| ask.contains(w));
     if has(&["expire", "timeout", "session"]) {
         return match n {

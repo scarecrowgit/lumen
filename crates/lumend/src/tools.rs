@@ -766,12 +766,18 @@ pub fn call(core: &Arc<Core>, who: &Caller, id: &str, name: &str, input: &Value)
             let options = choices(&input["options"]);
             let multiple = input["multiple"].as_bool().unwrap_or(false);
             let item = if options.is_empty() { Item::Text { text: q } } else { Item::Question { text: q, options, multiple } };
-            core.chat(&who.chat, |c| c.items.push(item));
+            core.chat(&who.chat, |c| {
+                c.items.push(item);
+                c.live.asked = true;
+            });
             Ok("The user sees the question. End your turn and wait for their message.".into())
         }),
         "plan" => c.gate(name, "").and_then(|_| {
             let t = text(input, "text").trim().to_owned();
-            match core.chat(&who.chat, |c| (c.mode == Mode::Plan && !t.is_empty()).then(|| c.items.push(Item::Plan { text: t }))).flatten() {
+            match core.chat(&who.chat, |c| (c.mode == Mode::Plan && !t.is_empty()).then(|| {
+                c.items.push(Item::Plan { text: t });
+                c.live.asked = true;
+            })).flatten() {
                 Some(()) => Ok("The user sees the plan. End your turn and wait for their answer.".into()),
                 None => Err("The chat is not in plan mode, or the plan is empty.".into()),
             }

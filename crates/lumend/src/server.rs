@@ -250,6 +250,21 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             core.with(|st| drop(st.sides.remove(&key)));
             Ok(())
         }
+        Request::Goal { session, condition } => {
+            let condition = condition.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+            let id = match (session.filter(|s| !s.is_empty()), &condition) {
+                (Some(s), _) => s,
+                (None, Some(c)) => new_chat(core, view, c)?,
+                (None, None) => return Ok(()),
+            };
+            match condition {
+                Some(c) => crate::goal::set(core, &id, &c),
+                None => {
+                    crate::goal::clear(core, &id);
+                    Ok(())
+                }
+            }
+        }
         Request::Stop { session } => {
             turn::stop(core, &session);
             Ok(())

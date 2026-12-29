@@ -794,10 +794,14 @@ def plan_mode(l):
     l.send("rewind", session=id, item=0, files=False, text=None); l.until("the plan is gone", lambda s: not s["session"]["items"] and s["session"]["mode"] == "work-in-folder")
 
 
+def since_body(b):
+    ms = b["messages"]
+    return json.dumps(ms[max([i for i, m in enumerate(ms) if m["role"] == "assistant"], default=0) + 1:])
+
+
 def since(g):
     """What the model got with the newest message: everything after its last reply."""
-    ms = g.asked[-1]["messages"]
-    return json.dumps(ms[max([i for i, m in enumerate(ms) if m["role"] == "assistant"], default=0) + 1:])
+    return since_body(g.asked[-1])
 
 
 def plan_words(l):
@@ -879,7 +883,44 @@ def btw_busy(l):
     s = l.idle(); assert "has ended" in s["items"][-1]["text"] and "what now?" not in json.dumps(s["items"]), l.show()
 
 
-SCENES = [btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def goal(l):
+    """After each turn a side question judges the goal; it ends when met, impossible or stopped, and waits after a restart."""
+    from gateway import Gateway, model
+    verdicts = ["no: two tests still fail", "yes: all pass", "impossible: there is no network"]
+    judged = lambda b: "Is this goal met" in since_body(b)
+    g = Gateway(list=lambda: [model("m/one", context_length=100000)], say=lambda b: verdicts.pop(0) if judged(b) else "did some work"); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    notes = lambda: [i["text"] for i in l.items("note")]
+    over = lambda word: l.until(word, lambda s: s["session"]["status"] == "idle" and not s["session"]["goal"] and any(word in i.get("text", "") for i in s["session"]["items"]), 40)
+    l.send("goal", session=None, condition="all tests pass"); over("Goal met")
+    id = l.state["session"]["id"]
+    assert said(l) == ["all tests pass"] and notes() == ["Goal not met yet: two tests still fail", "Goal met: all pass"], (said(l), notes())
+    assert any("The goal is not met yet: two tests still fail" in json.dumps(b["messages"]) and b.get("tools") for b in g.asked), "the agent was told why"
+    checks = [b for b in g.asked if judged(b)]; assert len(checks) == 2 and not any(b.get("tools") for b in checks), checks
+    l.send("goal", session=id, condition="reach the moon"); over("Goal cannot be met: there is no network")
+    # An answer that is no verdict ends it rather than going on blind.
+    verdicts[:] = ["perhaps"]
+    l.send("goal", session=id, condition="count to ten"); over("Goal ended, the check failed")
+
+
+def goal_wait(l):
+    """Stop ends a goal; a restart keeps it and runs nothing by itself; a rewind past it ends it."""
+    l.ready(); l.send("set_default_mode", mode="work-in-folder"); time.sleep(0.3)
+    l.send("send", session=None, text="hello", now=False); id = l.idle()["id"]
+    l.send("send", session=id, text="Run something slow", now=False); l.until("busy", lambda s: s["session"]["status"] == "working")
+    l.send("goal", session=id, condition="the steps end"); l.until("the goal", lambda s: s["session"]["goal"]["turns"] == 1)
+    time.sleep(1.5); l.p.terminate(); l.p.wait(8); l.start(); l.until("again", lambda s: s["connection"]["state"]["state"] == "connected"); l.send("open_session", session=id)
+    l.until("kept", lambda s: s["session"]["goal"]["condition"] == "the steps end" and not s["session"]["goal"]["checking"]); time.sleep(2)
+    assert l.state["session"]["status"] != "working", "it waits for the user"
+    l.send("send", session=id, text="hello again", now=False); l.until("judged after the user's turn", lambda s: not s["session"]["goal"] and s["session"]["items"][-1].get("text", "").startswith("Goal met"))
+    l.send("goal", session=id, condition="Run something slow"); l.until("busy", lambda s: s["session"]["status"] == "working")
+    l.send("stop", session=id); l.until("stopped", lambda s: s["session"]["status"] == "idle" and not s["session"]["goal"])
+    l.send("goal", session=id, condition="Run something slow"); l.until("busy", lambda s: s["session"]["status"] == "working")
+    l.send("goal", session=id, condition=None); l.until("cleared", lambda s: not s["session"]["goal"] and s["session"]["status"] == "working")
+    l.send("stop", session=id); l.idle()
+
+
+SCENES = [goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

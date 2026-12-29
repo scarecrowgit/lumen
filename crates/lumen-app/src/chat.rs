@@ -572,6 +572,10 @@ impl Shell {
                 row().px(px(4.)).gap(px(5.)).small().text_color(ink()).child(link(("off", n), name.clone()).strong().on_click(cx.listener(move |s, _, _, cx| s.open_automation(&path, cx)))).child(format!("is not active. {why}")),
             );
         }
+        if let Some(goal) = &s.goal {
+            any = true;
+            above = above.child(self.goal_row(goal.clone(), cx));
+        }
         if let Some(side) = &s.side {
             any = true;
             above = above.child(self.side_card(side.clone(), cx));

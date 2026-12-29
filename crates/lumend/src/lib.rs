@@ -7,6 +7,7 @@ pub mod core;
 pub mod demo;
 pub mod engine;
 pub mod files;
+pub mod goal;
 pub mod invoke;
 pub mod library;
 pub mod mcp;

@@ -176,13 +176,23 @@ fn flush(core: &Arc<Core>, chat: &str) {
 }
 
 fn begin(core: &Arc<Core>, chat: &str, text: String, mine: bool) {
+    begin_when(core, chat, text, mine, |_| true);
+}
+
+/// [`begin`], unless the chat has moved on: `fits` looks and the turn is taken under one lock.
+pub(crate) fn begin_when(core: &Arc<Core>, chat: &str, text: String, mine: bool, fits: impl FnOnce(&mut Chat) -> bool) {
     let took = core.chat(chat, |c| {
+        if !fits(c) {
+            return None;
+        }
         if c.live.busy {
             // A late result must not turn into the user's words.
             if mine { c.queue.insert(0, text.clone()) } else { c.live.late.push(text.clone()) }
             return None;
         }
         (c.live.busy, c.live.stopped) = (true, false);
+        (c.live.errored, c.live.asked) = (false, false);
+        c.live.serial += 1;
         if mine {
             (c.live.begun, c.live.continued) = (true, 0);
             c.turn += 1;
@@ -206,7 +216,10 @@ fn begin(core: &Arc<Core>, chat: &str, text: String, mine: bool) {
         if let Err(e) = start(&core, &chat, &text, mine, stops)
             && self::stops(&core, &chat) == stops
         {
-            core.chat(&chat, |c| c.items.push(Item::Note { text: format!("{e:#}") }));
+            core.chat(&chat, |c| {
+                c.items.push(Item::Note { text: format!("{e:#}") });
+                c.live.errored = true;
+            });
             over(&core, &chat, false);
         }
         core.save();
@@ -453,6 +466,7 @@ fn listen(core: &Arc<Core>, who: &Caller, rx: mpsc::Receiver<Value>) {
             "error" => {
                 core.chat(chat, |c| {
                     if !c.live.stopped {
+                        c.live.errored = true;
                         c.items.push(Item::Note { text: s(&v, "message").into() });
                     }
                 });
@@ -547,6 +561,8 @@ fn over(core: &Arc<Core>, chat: &str, natural: bool) {
     core.save();
     if !stopped {
         flush(core, chat);
+        // What waited in the queue goes first; the goal is judged after the turn that leaves nothing.
+        crate::goal::after_turn(core, chat);
     }
 }
 
@@ -556,6 +572,9 @@ pub fn stop(core: &Arc<Core>, chat: &str) {
         c.live.stops += 1;
         c.queue.clear();
         c.live.late.clear();
+        if c.goal.take().is_some() {
+            c.items.push(Item::Note { text: "Goal stopped".into() });
+        }
         // Dropping the senders answers every open question with "no".
         c.live.asks.clear();
         (c.live.conn.clone(), c.live.jobs.values().cloned().collect::<Vec<_>>(), std::mem::take(&mut c.live.subs))
@@ -862,6 +881,7 @@ fn before(core: &Arc<Core>, chat: &str, project: &str, n: usize) -> Result<Start
 fn trim(c: &mut Chat, n: usize, from: u32, fresh: bool) {
     c.items.truncate(n);
     c.turn = from.saturating_sub(1);
+    c.goal.take_if(|g| g.since >= from);
     c.context.retain(|s| s.label.strip_prefix("Turn ").and_then(|l| l.split(':').next()?.parse::<u32>().ok()).is_none_or(|t| t < from));
     c.turn_label = c.context.first().map(|s| s.label.clone()).unwrap_or_default();
     c.told_plan = !fresh && c.marks.iter().find(|m| m.turn >= from).is_some_and(|m| m.plan);

@@ -267,6 +267,7 @@ pub fn view(st: &State, c: &Chat) -> SessionView {
         rewound: c.past.as_ref().map(|p| p.note.clone()).unwrap_or_default(),
         guards_off: guards(st, &c.project),
         side: st.sides.get(&c.id).cloned(),
+        goal: c.goal.clone(),
     }
 }
 

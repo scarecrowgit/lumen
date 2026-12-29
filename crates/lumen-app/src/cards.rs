@@ -14,6 +14,8 @@ pub struct Cards {
     own: Entity<Editor>,
     /// Options ticked so far: (chat, row, which).
     ticked: (String, usize, Vec<usize>),
+    /// The goal is shown in full.
+    goal_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -33,7 +35,7 @@ impl Cards {
                 }
             }),
         ];
-        Cards { change, own, ticked: Default::default(), _subs: subs }
+        Cards { change, own, ticked: Default::default(), goal_open: false, _subs: subs }
     }
 }
 
@@ -170,6 +172,45 @@ impl Shell {
             self.list.scroll_to_end();
             self.send(Request::Plan { session, text });
         }
+    }
+
+    pub fn goal_command(&mut self, args: &str, cx: &mut Context<Self>) {
+        let set = self.session().is_some_and(|s| s.goal.is_some());
+        match args {
+            "" if set => self.cards.goal_open = !self.cards.goal_open,
+            "" => self.error = "There is no goal. /goal <condition> sets one.".into(),
+            "clear" => self.send(Request::Goal { session: self.some_session(), condition: None }),
+            _ => {
+                self.list.scroll_to_end();
+                self.send(Request::Goal { session: self.some_session(), condition: Some(args.to_owned()) });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The goal above the field: what, how far, Stop. A click on it shows all of it.
+    pub fn goal_row(&mut self, goal: Goal, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.cards.goal_open;
+        let far = if goal.checking { "checking…".to_owned() } else { format!("turn {}", goal.turns) };
+        col()
+            .px(px(4.))
+            .gap(px(2.))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .small()
+                    .child(label("Goal"))
+                    .child(div().id("goal").flex_1().min_w_0().cursor_pointer().when(!open, |d| d.truncate()).child(select::text(goal.condition)).on_click(cx.listener(|s, _, _, cx| {
+                        if !select::active() {
+                            s.cards.goal_open = !s.cards.goal_open;
+                            cx.notify();
+                        }
+                    })))
+                    .child(div().flex_none().muted().child(far))
+                    .child(small_button("goal-stop", "Stop", false).h(px(26.)).on_click(cx.listener(|s, _, _, _| s.send(Request::Goal { session: s.some_session(), condition: None })))),
+            )
+            .when(open && !goal.reason.is_empty(), |d| d.child(div().small().muted().child(select::text(goal.reason))))
+            .into_any_element()
     }
 
     /// The side question above the field.

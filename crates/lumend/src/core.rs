@@ -116,6 +116,7 @@ pub struct Chat {
     pub context: Vec<CtxSnapshot>,
     /// The model had been told that plan mode is on; it is told again only when that changes.
     pub told_plan: bool,
+    pub goal: Option<Goal>,
     pub updated_ms: u64,
     /// Started by an automation: its actions do not start other automations.
     pub from_auto: bool,
@@ -146,6 +147,11 @@ pub struct Live {
     pub subs: Vec<Conn>,
     /// Goes up with every Stop. Whatever began under an older number must not act any more.
     pub stops: u64,
+    /// Goes up with every turn: a check of the last one is stale once another has begun.
+    pub serial: u64,
+    /// This turn met an error, or left a question or a plan to answer.
+    pub errored: bool,
+    pub asked: bool,
 }
 
 impl Chat {
@@ -333,6 +339,10 @@ impl Core {
                     Item::Ask { state: s @ AskState::Pending, .. } => *s = AskState::Denied,
                     _ => {}
                 }
+            }
+            // A check died with the previous daemon; the goal waits for the user's next turn.
+            if let Some(g) = &mut c.goal {
+                g.checking = false;
             }
             number_turns(&mut c);
             st.chats.insert(c.id.clone(), c);

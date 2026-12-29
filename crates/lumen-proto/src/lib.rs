@@ -412,6 +412,21 @@ pub struct SessionView {
     pub guards_off: Vec<(String, String, String)>,
     #[serde(default)]
     pub side: Option<Side>,
+    #[serde(default)]
+    pub goal: Option<Goal>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Goal {
+    pub condition: String,
+    /// Turns that have worked on it.
+    pub turns: u32,
+    /// What the last check said was missing.
+    pub reason: String,
+    pub checking: bool,
+    /// The turn it was set in: a rewind past it ends it.
+    pub since: u32,
 }
 
 /// A side question and its answer. Not part of the chat and not saved.
@@ -623,6 +638,8 @@ pub enum Request {
     /// `/btw`: a question on the side. The chat does not change, also while it works.
     Btw { session: Option<String>, question: String },
     CloseSide { session: Option<String> },
+    /// `/goal`: go on turn after turn until the condition is met. `None` ends it.
+    Goal { session: Option<String>, condition: Option<String> },
     Stop { session: String },
     StopJob { session: String, job: u32 },
     Answer { session: String, ask: u64, answer: Answer },
