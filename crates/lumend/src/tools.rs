@@ -815,6 +815,10 @@ pub(crate) fn run_job(core: &Core, chat: &str, stops: u64, project: &str, row: u
         }
         c.live.stops == stops
     });
+    // The chat was deleted meanwhile: nothing of it stays behind.
+    if on.is_none() {
+        let _ = fs::remove_file(&path);
+    }
     // Stop came between the permission and here, and did not know of this process.
     if on != Some(true) {
         kill(&job);

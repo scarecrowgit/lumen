@@ -265,6 +265,8 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
                 None => new_chat(core, view, &text)?,
             };
             core.chat(&id, |c| c.mode = Mode::Plan);
+            // Pictures named with `@` go along, as with any message.
+            let text = crate::images::keep(core, &id, &text, &[])?;
             turn::send(core, &id, &text, false)
         }
         Request::Shell { session, command } => {

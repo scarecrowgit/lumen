@@ -631,7 +631,8 @@ pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str, kind: O
         lib.items.retain(|i| !i.skill);
     }
     let system = context::system(&lib, &parent.project) + "\nYou are a helper working for another agent. Do the task and answer with the result only." + &prompt;
-    conn.create(&system)?;
+    let sid = conn.create(&system)?;
+    core.chat(&parent.chat, |c| c.sessions.push(sid));
     let mut defs = tools::all(core, &parent.project, false);
     defs.retain(|t| may(t["name"].as_str().unwrap_or("")));
     conn.configure(&defs, may("websearch"))?;

@@ -985,7 +985,22 @@ def suggestion(l):
 
 
 SCENES = [suggestion, unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
-SCENES += [chats, search, export, (pictures, {"REAL": "1"}), (terminal, {"REAL": "1"})]
+def joints(l):
+    """Deleting a chat ends its goal, loop and side question; plan and question rows are found and exported."""
+    g, p = plain_folder(l, say=lambda b: ("ask_user", {"question": "Which walrus?", "options": [{"label": "Tusked", "description": "big"}]}) if "ask me" in str(b["messages"]) and not any(m["role"] == "tool" for m in b["messages"]) and "what now" not in str(b["messages"][-1]["content"]) else "ok", **{".lumen/automations/end.toml": 'name = "end"\n[when]\nevent = "session.end"\n[[do]]\ntype = "shell"\nrun = "echo ended >> seen"\n'})
+    l.send("trust", path=str(p), yes=True); l.until("trusted", lambda s: of(s, p)["trust"] == "trusted")
+    id = turns(l, "ask me"); l.send("send", session=id, text="!sleep 30", now=False); l.send("loop", session=id, every="30s", text="tick")
+    l.send("btw", session=id, question="what now"); l.until("aside", lambda s: s["session"]["side"] and s["session"]["side"]["done"] and s["session"]["repeat"])
+    assert any(h["session"] == id and "Tusked" in h["line"] for h in l.asked("search", "found", text="tusked")["hits"])
+    l.asked("export", "told", session=id, file="q"); t = (p / "q.md").read_text(); assert "## Question\n\nWhich walrus?" in t and "- Tusked: big" in t, t
+    data = l.home / "data"; l.until("saved", lambda s: (data / "chats" / f"{id}.json").exists()); time.sleep(1.5)
+    saved = json.loads((data / "chats" / f"{id}.json").read_text()); assert len(saved["sessions"]) > 1, saved["sessions"]
+    kept = lambda: [f for sid in saved["sessions"] for f in (data / "jcode").rglob(sid + "*")]
+    l.send("manage_chat", session=id, change={"do": "delete"}); l.until("gone", lambda s: not meta(l, id))
+    time.sleep(8); assert not (data / "chats" / f"{id}.json").exists() and not kept() and not list((data / "out").iterdir()), (kept(), list((data / "out").iterdir()))
+    assert not meta(l, id) and (p / "seen").read_text() == "ended\n", "the scripts hear of the end"
+
+
 def meta(l, id): return next((c for c in l.state["sessions"] if c["id"] == id), None)
 
 
@@ -1110,6 +1125,8 @@ def terminal(l):
     assert len(run("chats").stdout.splitlines()) == 2
 
 
+SCENES += [(joints, {"REAL": "1"})]
+SCENES += [chats, search, export, (pictures, {"REAL": "1"}), (terminal, {"REAL": "1"})]
 
 
 def play(scene):

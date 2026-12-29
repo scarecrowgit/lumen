@@ -17,6 +17,17 @@ struct Pick {
     group: &'static str,
 }
 
+/// A waiting message in one line: its words, and how many pictures go with them.
+fn queued(text: &str) -> String {
+    let (words, names) = lumen_proto::images::split(text);
+    let pictures = match names.len() {
+        0 => return words,
+        1 => "1 picture".to_owned(),
+        n => format!("{n} pictures"),
+    };
+    if words.is_empty() { pictures } else { format!("{words} · {pictures}") }
+}
+
 fn quiet_row(i: &Item) -> bool {
     matches!(i, Item::Tool { .. } | Item::Automation { .. } | Item::Blocked { .. })
 }
@@ -164,11 +175,6 @@ impl Shell {
             }
             EditorEvent::Up if n > 0 => self.picked = (self.picked + n - 1) % n,
             EditorEvent::Down if n > 0 => self.picked = (self.picked + 1) % n,
-            EditorEvent::Up if self.composer.read(cx).text().is_empty() => {
-                if let Some(last) = self.session().and_then(|s| s.queue.len().checked_sub(1)) {
-                    self.take_back(last, window, cx);
-                }
-            }
             EditorEvent::Tab if n > 0 => self.pick(self.picked, window, cx),
             EditorEvent::Tab if self.composer.read(cx).text().is_empty() => {
                 if let Some(s) = self.session().map(|s| s.suggestion.clone()) {
@@ -186,7 +192,7 @@ impl Shell {
                     self.escape_idle(window, cx);
                 }
             }
-            EditorEvent::Up => self.up(cx),
+            EditorEvent::Up => self.up(window, cx),
             EditorEvent::Down => self.down(cx),
             EditorEvent::Back => self.next_mode(),
             EditorEvent::More => self.more_effort(1),
@@ -238,6 +244,11 @@ impl Shell {
             return;
         }
         if let Some((c, args)) = commands::parse(&text) {
+            // These send words of their own, later or aside: pictures would be left behind.
+            if !self.attached.is_empty() && !args.is_empty() && matches!(c.name, "/goal" | "/loop" | "/btw") {
+                self.error = format!("Pictures cannot go with {}. Send them with an ordinary message.", c.name);
+                return cx.notify();
+            }
             self.composer.update(cx, |c, cx| c.set_text("", cx));
             return self.own_command(c.name, args, window, cx);
         }
@@ -309,7 +320,7 @@ impl Shell {
     }
 
     /// A message that waits goes back into the field, in front of what is there.
-    fn take_back(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn take_back(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self.unqueue(at) else { return };
         self.composer.update(cx, |c, cx| {
             let draft = c.text().trim();
@@ -709,7 +720,7 @@ impl Shell {
                     .small()
                     .muted()
                     .child(label("Next"))
-                    .child(grow().truncate().child(select::text(q.clone())))
+                    .child(grow().truncate().child(select::text(queued(q))))
                     .child(quiet_icon(("next-edit", n), "edit", "Take back into the field (Up)", group.clone()).on_click(cx.listener(move |s, _, w, cx| s.take_back(n, w, cx))))
                     .child(quiet_icon(("next-drop", n), "close", "Remove", group).on_click(cx.listener(move |s, _, _, _| { s.unqueue(n); }))),
             );

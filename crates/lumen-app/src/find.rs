@@ -21,7 +21,8 @@ pub struct Finding {
 fn shown(i: &Item) -> Vec<String> {
     match i {
         Item::User { text, .. } => vec![lumen_proto::images::split(text).0],
-        Item::Text { text } | Item::Note { text } => vec![text.clone()],
+        Item::Text { text } | Item::Note { text } | Item::Plan { text } => vec![text.clone()],
+        Item::Question { text, options, .. } => std::iter::once(text.clone()).chain(options.iter().map(|o| o.label.clone())).collect(),
         Item::Tool { target, detail, .. } => {
             let mut v = vec![target.clone()];
             match detail {

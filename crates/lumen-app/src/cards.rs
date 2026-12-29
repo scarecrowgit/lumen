@@ -277,7 +277,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn close_side(&mut self) {
+    pub fn close_side(&mut self) {
         let session = self.some_session();
         self.send(Request::CloseSide { session });
     }

@@ -230,6 +230,8 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
                 }
                 Item::Blocked { target, reason, by_name, .. } => eprintln!("  Blocked {target}: {reason} {by_name}"),
                 Item::Note { text } => eprintln!("  {text}"),
+                // In the one object at the end.
+                Item::Plan { .. } | Item::Question { .. } if whole => {}
                 Item::Plan { text } => println!("{text}"),
                 Item::Question { text, options, .. } => {
                     println!("{text}");
@@ -268,7 +270,7 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
         if started && !busy && !jobs && shown == c.items.len() {
             let failed = matches!(c.items.last(), Some(Item::Note { .. }));
             if whole {
-                let result = new.iter().rev().find_map(|i| if let Item::Text { text } = i { Some(text.as_str()) } else { None }).unwrap_or("");
+                let result = new.iter().rev().find_map(|i| if let Item::Text { text } | Item::Plan { text } = i { Some(text.as_str()) } else { None }).unwrap_or("");
                 println!("{}", serde_json::json!({ "type": "result", "session_id": id, "is_error": failed, "result": result }));
             }
             return Ok(failed as i32);

@@ -31,7 +31,13 @@ pub fn change(core: &Arc<Core>, chat: &str, change: ChatChange) -> Result<()> {
             })
         }
         ChatChange::Pin { on } => edit(core, chat, |c| c.pinned = on),
-        ChatChange::Archive { on } => edit(core, chat, |c| c.archived = on),
+        ChatChange::Archive { on } => edit(core, chat, |c| {
+            c.archived = on;
+            // Nothing goes on by itself in a chat that is out of sight.
+            if on && (c.goal.take().is_some() | c.repeat.take().is_some()) {
+                c.items.push(Item::Note { text: "Goal and loop stopped: the chat was archived".into() });
+            }
+        }),
         ChatChange::Delete => delete(core, chat),
     }
 }
@@ -82,9 +88,20 @@ fn delete(core: &Arc<Core>, chat: &str) -> Result<()> {
     if chat.is_empty() || !chat.bytes().all(|b| b.is_ascii_digit()) {
         bail!("The chat is gone");
     }
+    // Its scripts hear of the end while it is still there.
+    if core.st.lock().unwrap().chats.contains_key(chat) {
+        crate::automations::session_end(core, chat);
+    }
     // So that `save` cannot have the chat in hand and write it back.
     let writing = core.saving.lock().unwrap();
-    let mut c = core.with(|st| st.chats.remove(chat)).context("The chat is gone")?;
+    // Its goal and loop are fields of it; the side question stands beside the chats. What still
+    // runs on threads of its own finds no chat any more and ends.
+    let mut c = core
+        .with(|st| {
+            st.sides.remove(chat);
+            st.chats.remove(chat)
+        })
+        .context("The chat is gone")?;
     let data = paths::data();
     let _ = fs::remove_file(data.join("chats").join(format!("{}.json", c.id)));
     drop(writing);

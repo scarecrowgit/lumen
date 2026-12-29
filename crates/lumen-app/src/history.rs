@@ -45,14 +45,17 @@ impl Shell {
     }
 
     /// Up, on the first line of the field. The one place where its meaning is decided.
-    pub fn up(&mut self, cx: &mut Context<Self>) {
+    pub fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text().to_owned();
         if self.recall.as_ref().is_some_and(|r| r.holds(&text)) {
             let older = self.recall.as_mut().map(|r| r.older().to_owned()).unwrap_or_default();
             self.put(older, cx);
         } else if text.is_empty() {
-            // What waits in the queue goes before the past: taking it back belongs here.
-            self.ask_history(Wait::Up);
+            // What waits in the queue comes back first; the past begins with an empty queue.
+            match self.session().and_then(|s| s.queue.len().checked_sub(1)) {
+                Some(last) => self.take_back(last, window, cx),
+                None => self.ask_history(Wait::Up),
+            }
         } else {
             self.composer.update(cx, |c, cx| c.step(false, cx));
         }

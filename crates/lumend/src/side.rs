@@ -21,6 +21,9 @@ pub fn ask(core: &Arc<Core>, chat: Option<&str>, project: &str, question: &str, 
         Some(c) => turn::copy_session(core, c)?,
         None => None,
     };
+    if let (Some(c), Some(sid)) = (chat, &copy) {
+        remember(core, c, sid);
+    }
     let (conn, events) = core.open_engine()?;
     let r = (|| {
         let body = match &copy {
@@ -30,7 +33,8 @@ pub fn ask(core: &Arc<Core>, chat: Option<&str>, project: &str, question: &str, 
             }
             None => {
                 let lib = core.st.lock().unwrap().lib(&project);
-                conn.create(&context::system(&lib, &project))?;
+                let sid = conn.create(&context::system(&lib, &project))?;
+                chat.iter().for_each(|c| remember(core, c, &sid));
                 told + question
             }
         };
@@ -66,6 +70,11 @@ pub fn ask(core: &Arc<Core>, chat: Option<&str>, project: &str, question: &str, 
     let _ = conn.cancel();
     conn.close();
     r
+}
+
+/// So that deleting the chat takes what jcode wrote for the question along.
+fn remember(core: &Core, chat: &str, sid: &str) {
+    core.chat(chat, |c| c.sessions.push(sid.to_owned()));
 }
 
 /// `/btw`: the answer grows in the card above the field.

@@ -28,17 +28,18 @@ pub fn find(core: &Core, query: &str) -> Vec<Hit> {
                 title: c.title.clone(),
                 project: c.project.clone(),
                 archived: c.archived,
-                rows: c.items.iter().enumerate().filter_map(|(n, i)| Some((n, words(i)?.to_owned()))).collect(),
+                rows: c.items.iter().enumerate().filter_map(|(n, i)| Some((n, words(i)?))).collect(),
             })
             .collect()
     };
     hits(&docs, query)
 }
 
-fn words(i: &Item) -> Option<&str> {
+fn words(i: &Item) -> Option<String> {
     match i {
-        Item::User { text, .. } | Item::Text { text } => Some(text),
-        Item::Tool { target, .. } => Some(target),
+        Item::User { text, .. } | Item::Text { text } | Item::Plan { text } => Some(text.clone()),
+        Item::Tool { target, .. } => Some(target.clone()),
+        Item::Question { text, options, .. } => Some(options.iter().fold(text.clone(), |all, o| format!("{all}\n{}", o.label))),
         _ => None,
     }
 }

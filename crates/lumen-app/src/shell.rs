@@ -671,6 +671,8 @@ impl Shell {
         if self.deleting.take().is_some() || self.commenting.take().is_some() || self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
         } else if !self.error.is_empty() {
             self.error.clear();
+        } else if self.page == Page::Chat && self.session().is_some_and(|s| s.side.is_some()) {
+            self.close_side();
         } else if self.page == Page::Chat && self.finding.take().is_some() {
             self.lit = None;
         } else if matches!(self.page, Page::Help | Page::Status) {

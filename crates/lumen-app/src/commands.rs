@@ -65,6 +65,7 @@ impl Shell {
     pub fn values(&self, name: &str) -> Option<(&'static str, Vec<(String, String)>)> {
         let c = &self.s.connection;
         match name {
+            "/style" => Some(("Styles", self.s.styles.iter().map(|s| (s.name.clone(), s.about.clone())).collect())),
             "/mode" => Some(("Modes", Mode::ALL.iter().map(|m| (m.key().to_owned(), m.name().to_owned())).collect())),
             "/model" => Some(("Models", c.models.iter().filter(|m| !m.hidden).map(|m| (m.id.clone(), String::new())).collect())),
             "/effort" => {
@@ -102,7 +103,17 @@ impl Shell {
             "/plan" => {
                 let session = self.some_session();
                 self.list.scroll_to_end();
-                self.send(Request::Plan { session, text: args.to_owned() });
+                if self.attached.is_empty() {
+                    self.send(Request::Plan { session, text: args.to_owned() });
+                } else if session.is_some() && !args.is_empty() {
+                    // With pictures it is an ordinary message, sent once the chat plans.
+                    self.send(Request::SetMode { session: session.clone(), mode: Mode::Plan });
+                    if let Some(r) = self.message(session, args.to_owned(), false) {
+                        self.send(r);
+                    }
+                } else {
+                    self.error = "Pictures go with /plan and its task in a chat that has begun.".into();
+                }
             }
             "/rename" if !session.is_empty() && !args.is_empty() => self.manage(session, ChatChange::Rename { title: args.to_owned() }),
             "/rename" if !session.is_empty() => self.rename_in_place(session, window, cx),
@@ -129,7 +140,9 @@ impl Shell {
             // Texts that the daemon keeps: the window only says the name.
             "/init" | "/review" | "/security-review" | "/simplify" if !self.s.connection.models.is_empty() => {
                 self.list.scroll_to_end();
-                self.send(Request::Send { session: self.some_session(), text: format!("{name} {args}").trim().into(), now: false });
+                if let Some(r) = self.message(self.some_session(), format!("{name} {args}").trim().into(), false) {
+                    self.send(r);
+                }
             }
             "/init" | "/review" | "/security-review" | "/simplify" => self.error = "No model is connected. Open Settings and connect one.".into(),
             "/resume" => self.resume(window, cx),
