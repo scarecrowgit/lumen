@@ -119,6 +119,10 @@ fn run(args: &[String], demo: bool) -> anyhow::Result<i32> {
                 Item::Blocked { target, reason, by_name, .. } => eprintln!("  Blocked {target}: {reason} {by_name}"),
                 Item::Note { text } => eprintln!("  {text}"),
                 Item::Plan { text } => println!("{text}"),
+                Item::Question { text, options, .. } => {
+                    println!("{text}");
+                    options.iter().for_each(|o| println!("- {}", o.label));
+                }
                 Item::Ask { state: AskState::Pending, .. } => break,
                 _ => {}
             }

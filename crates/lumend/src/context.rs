@@ -159,7 +159,7 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
         for i in &c.items {
             let (slot, text) = match i {
                 Item::User { text, .. } => (&mut mine, text.as_str()),
-                Item::Text { text } | Item::Plan { text } => (&mut said, text.as_str()),
+                Item::Text { text } | Item::Plan { text } | Item::Question { text, .. } => (&mut said, text.as_str()),
                 Item::Tool { verb, detail: Detail::Text { text }, .. } if verb != "Read" => (&mut out, text.as_str()),
                 _ => continue,
             };

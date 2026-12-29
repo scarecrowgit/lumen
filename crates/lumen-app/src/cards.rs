@@ -1,6 +1,7 @@
-//! Cards in the chat that wait for the user's next words: a plan to agree to.
+//! Cards in the chat that wait for the user's next words: a plan to agree to, a question with
+//! choices.
 
-use gpui::{AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px};
+use gpui::{AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px};
 use lumen_proto::*;
 use lumen_ui::*;
 
@@ -9,19 +10,40 @@ use crate::shell::Shell;
 pub struct Cards {
     /// "What should change?" under a plan.
     change: Entity<Editor>,
+    /// An answer of one's own under a question.
+    own: Entity<Editor>,
+    /// Options ticked so far: (chat, row, which).
+    ticked: (String, usize, Vec<usize>),
     _subs: Vec<Subscription>,
 }
 
 impl Cards {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let change = cx.new(|cx| Editor::line("What should change?", cx));
-        let subs = vec![cx.subscribe_in(&change, window, |s: &mut Shell, _, e: &EditorEvent, _, cx| {
-            if *e == EditorEvent::Submit {
-                s.change_plan(cx);
-            }
-        })];
-        Cards { change, _subs: subs }
+        let own = cx.new(|cx| Editor::line("Or answer in your own words", cx));
+        let subs = vec![
+            cx.subscribe_in(&change, window, |s: &mut Shell, _, e: &EditorEvent, _, cx| {
+                if *e == EditorEvent::Submit {
+                    s.change_plan(cx);
+                }
+            }),
+            cx.subscribe_in(&own, window, |s: &mut Shell, _, e: &EditorEvent, _, cx| {
+                if *e == EditorEvent::Submit {
+                    s.answer_own(cx);
+                }
+            }),
+        ];
+        Cards { change, own, ticked: Default::default(), _subs: subs }
     }
+}
+
+/// Which options the answer names: it is the next message, one label to a line.
+fn chosen(items: &[Item], n: usize, options: &[Choice]) -> Vec<bool> {
+    let answer = items.iter().skip(n + 1).find_map(|i| match i {
+        Item::User { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    options.iter().map(|o| answer.is_some_and(|a| a.lines().any(|l| l == o.label))).collect()
 }
 
 /// The card at row `n` still waits: nothing of its kind and no message came after it.
@@ -34,6 +56,103 @@ impl Shell {
     /// Buttons show only when the turn is over: before that there is nothing to answer.
     fn waits(&self, n: usize) -> bool {
         self.session().is_some_and(|s| matches!(s.status, Status::Idle | Status::Interrupted) && !s.compacting && open(&s.items, n))
+    }
+
+    /// A card grows and shrinks without its row changing: the list has to measure it again.
+    pub fn sync_cards(&mut self, old: &Snapshot) {
+        let Some(s) = &self.s.session else { return };
+        let was = old.session.as_ref();
+        if was.is_some_and(|w| w.status == s.status && w.compacting == s.compacting && w.items.len() == s.items.len()) {
+            return;
+        }
+        for (n, i) in s.items.iter().enumerate() {
+            if matches!(i, Item::Plan { .. } | Item::Question { .. }) {
+                self.list.remeasure_items(n..n + 1);
+            }
+        }
+    }
+
+    fn answer_with(&mut self, text: String) {
+        let session = self.some_session();
+        self.list.scroll_to_end();
+        self.send(Request::Send { session, text, now: false });
+    }
+
+    fn answer_own(&mut self, cx: &mut Context<Self>) {
+        let text = self.cards.own.read(cx).text().trim().to_owned();
+        if !text.is_empty() {
+            self.cards.own.update(cx, |e, cx| e.set_text("", cx));
+            self.answer_with(text);
+        }
+    }
+
+    fn ticks(&self, n: usize) -> &[usize] {
+        let (chat, row, which) = &self.cards.ticked;
+        if *chat == self.session_id() && *row == n { which } else { &[] }
+    }
+
+    fn tick(&mut self, n: usize, i: usize, cx: &mut Context<Self>) {
+        let mut which = self.ticks(n).to_vec();
+        match which.iter().position(|x| *x == i) {
+            Some(at) => drop(which.remove(at)),
+            None => which.push(i),
+        }
+        which.sort();
+        self.cards.ticked = (self.session_id(), n, which);
+        self.list.remeasure_items(n..n + 1);
+        cx.notify();
+    }
+
+    pub fn question_card(&mut self, n: usize, text: String, options: Vec<Choice>, multiple: bool, cx: &mut Context<Self>) -> AnyElement {
+        let waits = self.waits(n);
+        let was = self.session().map(|s| chosen(&s.items, n, &options)).unwrap_or_default();
+        let ticks = self.ticks(n).to_vec();
+        let labels: Vec<String> = options.iter().map(|o| o.label.clone()).collect();
+        let rows = options.into_iter().enumerate().map(|(i, o)| {
+            let on = if waits { ticks.contains(&i) } else { was.get(i) == Some(&true) };
+            let label = o.label.clone();
+            row()
+                .id(("option", n * 8 + i))
+                .min_h(px(40.))
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(12.))
+                .rounded(px(10.))
+                .border_1()
+                .border_color(if on { ink_strong() } else { line_2() })
+                .when(on, |d| d.bg(surface_2()))
+                .when(waits, |d| {
+                    d.tab_index(0).cursor_pointer().hover(|s| s.bg(surface_2())).focus_visible(|s| s.border_color(ink_strong())).on_click(cx.listener(move |s, _, _, cx| {
+                        if multiple { s.tick(n, i, cx) } else { s.answer_with(label.clone()) }
+                    }))
+                })
+                .child(div().flex_none().font_weight(MEDIUM).text_color(if on || waits { ink_strong() } else { ink_muted() }).child(select::text(o.label)))
+                .child(grow().small().muted().child(select::text(o.about)))
+                .when(on, |d| d.child(icon("check", 14.).text_color(ink_strong())))
+        });
+        let rows: Vec<_> = rows.collect();
+        card()
+            .child(col().gap(px(6.)).child(label(if multiple { "Question · several answers" } else { "Question" })).child(markdown::view(&text)))
+            .child(col().gap(px(6.)).children(rows))
+            .when(waits, |d| {
+                let send = multiple.then(|| {
+                    let none = ticks.is_empty();
+                    row().child(button("answer-ticked", "Send", !none).when(none, |d| d.opacity(0.4)).when(!none, |d| {
+                        d.on_click(cx.listener(move |s, _, _, _| {
+                            let words: Vec<&str> = s.ticks(n).iter().filter_map(|i| labels.get(*i).map(String::as_str)).collect();
+                            let words = words.join("\n");
+                            s.answer_with(words)
+                        }))
+                    }))
+                });
+                d.children(send).child(
+                    row()
+                        .gap(px(8.))
+                        .child(field(false).flex_1().min_w_0().child(self.cards.own.clone()))
+                        .child(button("answer-own", "Answer", false).on_click(cx.listener(|s, _, _, cx| s.answer_own(cx)))),
+                )
+            })
+            .into_any_element()
     }
 
     fn start_plan(&mut self, mode: Mode) {
@@ -84,6 +203,16 @@ fn card() -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_ticks_its_options() {
+        let options: Vec<Choice> = ["a", "b"].map(|l| Choice { label: l.into(), about: String::new() }).into();
+        let user = |t: &str| Item::User { text: t.into(), turn: 1, at_ms: 0 };
+        let q = Item::Note { text: String::new() };
+        assert_eq!(chosen(&[q.clone(), user("a\nb")], 0, &options), [true, true]);
+        assert_eq!(chosen(&[q.clone(), user("b"), user("a")], 0, &options), [false, true]);
+        assert_eq!(chosen(&[q], 0, &options), [false, false]);
+    }
 
     #[test]
     fn a_card_waits_until_something_answers_it() {

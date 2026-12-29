@@ -68,7 +68,9 @@ pub fn definitions(main: bool) -> Vec<Value> {
         t("skill", "Open a skill: returns its full text.", json!({"name": s("Skill name")}), &["name"]),
     ];
     if main {
-        v.push(t("ask_user", "Ask the user a question. Then end your turn; the answer is their next message.", json!({"question": s("The question")}), &["question"]));
+        let choice = json!({"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}}, "required": ["label"]});
+        let options = json!({"type": "array", "items": choice, "maxItems": 5, "description": "Choices to offer"});
+        v.push(t("ask_user", "Ask the user a question. Then end your turn; the answer is their next message.", json!({"question": s("The question"), "options": options, "multiple": b("Several may be chosen")}), &["question"]));
         v.push(t("agent", "Give a self-contained piece of work to a second agent with the same tools. Returns only its final answer.", json!({"task": s("What to do and what to report back")}), &["task"]));
     }
     v
@@ -815,7 +817,10 @@ pub fn call(core: &Arc<Core>, who: &Caller, id: &str, name: &str, input: &Value)
         "agent" => c.gate(name, text(input, "task")).and_then(|_| c.agent(input)),
         "ask_user" => c.gate(name, text(input, "question")).and_then(|_| {
             let q = text(input, "question").to_owned();
-            core.chat(&who.chat, |c| c.items.push(Item::Text { text: q }));
+            let options = choices(&input["options"]);
+            let multiple = input["multiple"].as_bool().unwrap_or(false);
+            let item = if options.is_empty() { Item::Text { text: q } } else { Item::Question { text: q, options, multiple } };
+            core.chat(&who.chat, |c| c.items.push(item));
             Ok("The user sees the question. End your turn and wait for their message.".into())
         }),
         "plan" => c.gate(name, "").and_then(|_| {
@@ -838,6 +843,19 @@ pub fn call(core: &Arc<Core>, who: &Caller, id: &str, name: &str, input: &Value)
         automations::fire(core, &who.project, &who.chat, "tool.failed", name, what, path);
     }
     c.reply.finish(format!("{name} {what}").trim(), r);
+}
+
+/// The options of a question: at most five, each with a label of its own.
+fn choices(v: &Value) -> Vec<Choice> {
+    let mut out: Vec<Choice> = vec![];
+    for o in v.as_array().into_iter().flatten() {
+        // A bare string is a label too.
+        let label = o.as_str().unwrap_or_else(|| text(o, "label")).trim().replace('\n', " ");
+        if !label.is_empty() && out.len() < 5 && !out.iter().any(|c| c.label == label) {
+            out.push(Choice { label, about: text(o, "description").trim().to_owned() });
+        }
+    }
+    out
 }
 
 /// Show a card and wait for the answer, however long it takes. A stopped chat answers "no".
@@ -1007,6 +1025,14 @@ mod tests {
         assert!(r("cfg/automations/x.toml").own && r(".git/hooks/x").own && !r("src/x").own);
         assert!(resolve(&pr, "dangling").is_err());
         fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_question_offers_at_most_five_different_labels() {
+        let v = json!([{"label": "a", "description": "d"}, "b", {"label": "a"}, {"label": " "}, "c", "d", "e", "f"]);
+        let got = choices(&v);
+        assert_eq!((got.len(), got[0].about.as_str(), got[1].label.as_str()), (5, "d", "b"));
+        assert!(choices(&Value::Null).is_empty());
     }
 
     #[test]

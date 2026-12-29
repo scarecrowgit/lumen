@@ -335,6 +335,18 @@ pub enum Item {
     Plan {
         text: String,
     },
+    /// A question of the agent's with choices. The answer is the next message.
+    Question {
+        text: String,
+        options: Vec<Choice>,
+        multiple: bool,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    pub about: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -49,6 +49,7 @@ impl Shell {
             }
         }
         self.listed = (id, n);
+        self.sync_cards(old);
     }
 
     /// Once a second while something runs, for the clocks in the rows.
@@ -224,6 +225,7 @@ impl Shell {
             Item::Text { text } => markdown::view(&text).into_any_element(),
             Item::Note { text } => div().small().muted().child(select::text(text)).into_any_element(),
             Item::Plan { text } => self.plan_card(n, text, cx),
+            Item::Question { text, options, multiple } => self.question_card(n, text, options, multiple, cx),
             Item::Automation { name, path, word, took_ms } => {
                 let word = if word == "Passed" { String::new() } else { format!(" · {word}") };
                 row()

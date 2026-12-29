@@ -728,6 +728,9 @@ fn retell(items: &[Item], window: u32) -> String {
             Item::Text { text } => format!("Assistant: {text}"),
             Item::Tool { verb, target, count, .. } => format!("[{}]", format!("{verb} {target} {count}").trim()),
             Item::Plan { text } => format!("Assistant's plan:\n{text}"),
+            Item::Question { text, options, .. } => {
+                format!("Assistant asked: {text} ({})", options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", "))
+            }
             _ => continue,
         };
         n += t.len();
