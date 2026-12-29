@@ -10,6 +10,7 @@ pub mod files;
 pub mod invoke;
 pub mod library;
 pub mod mcp;
+pub mod mcp_http;
 pub mod policy;
 pub mod sandbox;
 pub mod server;

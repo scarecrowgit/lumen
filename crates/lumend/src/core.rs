@@ -822,7 +822,7 @@ impl Core {
                     };
                     ServerView {
                         name: s.name.clone(),
-                        command: format!("{} {}", s.command, s.args.join(" ")),
+                        command: s.line(),
                         from: paths::tilde(&s.from),
                         on,
                         network: s.network,
@@ -859,16 +859,30 @@ impl Core {
                 p != project || s.server.as_ref().is_none_or(|x| defs.iter().any(|d| d.name == *n && *d == x.def && d.trusted))
             });
             defs.into_iter()
-                .filter(|d| d.trusted && !d.command.is_empty() && !st.set.off.contains(&format!("server:{}", d.name)))
+                .filter(|d| d.trusted && !(d.command.is_empty() && d.url.is_empty() && d.problem.is_empty()) && !st.set.off.contains(&format!("server:{}", d.name)))
                 .filter(|d| !st.servers.contains_key(&(project.to_owned(), d.name.clone())))
                 .collect()
         };
+        // What a project's file may not read from the environment, and the user's rules for hosts.
+        let (keys, rules) = {
+            let st = self.st.lock().unwrap();
+            let mut keys: Vec<String> = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "OPENROUTER_API_KEY"].map(String::from).to_vec();
+            keys.extend(Some(st.set.key_env.clone()).filter(|k| !k.is_empty()));
+            (keys, st.set.rules_for(project))
+        };
+        let (keys, rules) = (&keys, &rules);
         std::thread::scope(|s| {
             for d in todo {
                 s.spawn(move || {
                     let k = (project.to_owned(), d.name.clone());
                     self.with(|st| st.servers.insert(k.clone(), Slot { state: "Starting".into(), ..Default::default() }));
-                    let slot = match Server::start(&d, Path::new(project)) {
+                    let host = d.url.split_once("://").map_or("", |x| x.1).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").to_owned();
+                    let blocked = (!host.is_empty()).then(|| crate::policy::blocked(rules, &crate::policy::Action::Fetch { host })).flatten();
+                    let started = match blocked {
+                        Some(why) => Err(anyhow::anyhow!("{why}")),
+                        None => Server::start(&d, Path::new(project), keys),
+                    };
+                    let slot = match started {
                         Ok(x) => Slot { state: "Running".into(), error: String::new(), server: Some(Arc::new(x)) },
                         Err(e) => Slot { state: "Stopped".into(), error: format!("{e:#}"), server: None },
                     };

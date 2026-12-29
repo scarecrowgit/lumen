@@ -29,9 +29,31 @@ pub struct ServerDef {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub network: bool,
+    /// Over HTTP instead of a command.
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    /// Why it cannot be started at all.
+    pub problem: String,
     pub from: PathBuf,
     /// Runs only when the folder (or extension) it came from is trusted.
     pub trusted: bool,
+}
+
+impl ServerDef {
+    /// What it is, for the user: the command, or the address and the variables that go to it.
+    pub fn line(&self) -> String {
+        if self.url.is_empty() {
+            return format!("{} {}", self.command, self.args.join(" ")).trim().to_owned();
+        }
+        let mut names: Vec<&str> = vec![];
+        for v in self.headers.values().chain([&self.url]) {
+            names.extend(v.split("${").skip(1).filter_map(|p| p.split(['}', ':']).next()));
+        }
+        names.sort();
+        names.dedup();
+        let sends = if names.is_empty() { String::new() } else { format!("  (sends {})", names.iter().map(|n| format!("${n}")).collect::<Vec<_>>().join(", ")) };
+        format!("{}{sends}", self.url)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -450,12 +472,27 @@ impl Loader<'_> {
             if self.lib.servers.iter().any(|x| x.name == name) {
                 continue;
             }
+            let text = |k: &str| s[k].as_str().unwrap_or("").to_owned();
+            let map = |k: &str| s[k].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
+            let (url, kind) = (text("url"), text("type"));
+            let problem = match kind.as_str() {
+                "http" | "streamable-http" if !url.is_empty() => "",
+                "" | "stdio" if url.is_empty() => "",
+                "" => "It has a \"url\" but no \"type\": add \"type\": \"http\".",
+                "http" | "streamable-http" => "It has no \"url\".",
+                _ => "Only servers over stdio and http are supported.",
+            };
+            let http = !url.is_empty() && problem.is_empty();
             self.lib.servers.push(ServerDef {
                 name,
-                command: s["command"].as_str().unwrap_or("").to_owned(),
+                command: if http { String::new() } else { text("command") },
                 args: s["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect(),
-                env: s["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect(),
-                network: s["network"].as_bool().unwrap_or(false),
+                env: map("env"),
+                // Talking to a server over HTTP is the network.
+                network: http || s["network"].as_bool().unwrap_or(false),
+                url,
+                headers: map("headers"),
+                problem: problem.into(),
                 from: file.to_owned(),
                 trusted,
             });
@@ -529,7 +566,7 @@ impl Loader<'_> {
         for s in &self.lib.servers[from.2..] {
             let short = s.name.trim_start_matches(&prefix).to_owned();
             parts.push(part(self, short.clone(), "Tools for the agent".into(), "MCP server", format!("server:{}", s.name)));
-            v.access.push((format!("{} {}", s.command, s.args.join(" ")).trim().into(), format!("MCP server {short}{}", if s.network { ", with network" } else { "" })));
+            v.access.push((s.line(), format!("MCP server {short}{}", if s.network { ", with network" } else { "" })));
         }
         let count = |k: &str, one: &str, many: &str| match parts.iter().filter(|p| p.kind == k).count() {
             0 => None,
@@ -823,7 +860,7 @@ pub fn runnables(project: &Path) -> Vec<Runnable> {
         out.push(Runnable {
             group: "MCP servers".into(),
             name: s.name.clone(),
-            what: format!("{} {}", s.command, s.args.join(" ")),
+            what: s.line(),
             path: s.from.display().to_string(),
         });
     }

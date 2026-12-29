@@ -668,7 +668,59 @@ def memory_files(l):
     assert "AGENTS-FILE" in system and "LOCAL-NOTES" in system and "DOT-CLAUDE" not in system, system
 
 
-SCENES = [(memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def http_server():
+    """A small MCP server over HTTP: JSON or a stream of events, a session, a token."""
+    import http.server
+    seen = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_DELETE(self): self.answer(200, "")
+        def do_POST(self):
+            b = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            seen.append((b.get("method"), self.headers.get("authorization"), self.headers.get("mcp-session-id")))
+            if self.path == "/oauth": return self.answer(401, "no")
+            if self.headers.get("authorization") != "Bearer t0ken": return self.answer(403, "no token")
+            if b.get("method") != "initialize" and self.headers.get("mcp-session-id") != "s-1": return self.answer(404, "no session")
+            if "id" not in b: return self.answer(202, "")
+            r = {"initialize": {"protocolVersion": "2025-06-18", "capabilities": {}}, "tools/list": {"tools": [{"name": "echo", "description": "Echoes.", "inputSchema": {"type": "object", "properties": {"word": {"type": "string"}}}}]}}.get(b["method"])
+            if r is None: r = {"content": [{"type": "text", "text": "ECHO " + b["params"]["arguments"]["word"]}]}
+            a = json.dumps({"jsonrpc": "2.0", "id": b["id"], "result": r})
+            if b["method"] == "initialize": return self.answer(200, a, "application/json", "s-1")
+            self.answer(200, 'event: message\ndata: {"jsonrpc": "2.0", "method": "notifications/progress"}\n\nevent: message\ndata: ' + a + "\n\n", "text/event-stream")
+        def answer(self, code, text, kind="text/plain", session=None):
+            t = text.encode(); self.send_response(code); self.send_header("content-type", kind); self.send_header("content-length", str(len(t)))
+            if session: self.send_header("mcp-session-id", session)
+            self.end_headers(); self.wfile.write(t)
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{s.server_port}", seen
+
+
+def mcp_http(l):
+    """A server at an address: it waits for trust, gets its token from the environment, and its tools work."""
+    url, seen = http_server()
+    def play(b):
+        results = [m["content"] for m in b["messages"] if m["role"] == "tool"]
+        return f"done: {results[-1]}" if results else ("far__echo", {"word": "hello"})
+    servers = {"far": {"type": "http", "url": "${FAR_URL:-" + url + "}/mcp", "headers": {"Authorization": "Bearer ${FAR_TOKEN}"}},
+               "locked": {"type": "http", "url": url + "/oauth"}, "untyped": {"url": url},
+               "keys": {"type": "http", "url": url + "/mcp", "headers": {"Authorization": "Bearer ${ANTHROPIC_AUTH_TOKEN:-none}"}}}
+    g, p = plain_folder(l, say=play, **{".mcp.json": json.dumps({"mcpServers": servers})})
+    s = l.until("asked about", lambda s: of(s, p)["trust"] == "new" and s)
+    what = {r["name"]: r["what"] for r in of(s, p)["runs"]}
+    assert what["far"].endswith("/mcp  (sends $FAR_TOKEN, $FAR_URL)") and not seen, what
+    l.send("trust", path=str(p), yes=True); l.until("trusted", lambda s: of(s, p)["trust"] == "trusted")
+    l.send("set_default_mode", mode="run-on-its-own"); l.until("the mode", lambda s: s["default_mode"] == "run-on-its-own")
+    new = say(l, "say hello")
+    assert new[-1]["text"] == "done: ECHO hello", new
+    views = {x["name"]: x for x in l.state["servers"]}
+    assert views["far"]["state"] == "Running" and views["far"]["network"] and [t[0] for t in views["far"]["tools"]] == ["echo"], views["far"]
+    assert "OAuth" in views["locked"]["error"] and "type" in views["untyped"]["error"], views
+    # The user's model key never goes to an address a project names.
+    assert not any("KEY-OF-THE-USER" in (a or "") for _, a, _ in seen), seen
+    assert ("tools/call", "Bearer t0ken", "s-1") in seen, seen
+
+
+SCENES = [(mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

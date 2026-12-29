@@ -80,7 +80,7 @@ cd tests && nix-shell ../shell.nix --run 'python3 tour.py ../target/debug /tmp/s
 - `Branch` копирует чат целиком, а не до выбранного сообщения.
 - Событие `session.end` не приходит, в списке его нет.
 - Дешёвой модели для заголовков нет: заголовок берётся из первого сообщения.
-- У MCP только stdio, без HTTP. Сеть серверу включается полем `"network": true` в `mcp.json`, списка папок нет.
+- MCP — stdio и HTTP (`"type": "http"`), без OAuth: токен задаётся в `headers`. Сеть серверу по stdio включается полем `"network": true` в `mcp.json`, списка папок нет.
 - Нет `Allow Nix builds`, дополнительных путей песочницы и модуля home-manager.
 
 ## Границы защиты
