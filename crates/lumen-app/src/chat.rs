@@ -99,9 +99,11 @@ impl Shell {
                 about: if i.hint.is_empty() { i.first.clone() } else { format!("{} · {}", i.hint, i.first) },
                 group: "Skills",
             });
-            let own = COMMANDS.iter().map(|c| Pick { name: c.name.into(), about: if c.args.is_empty() { c.about.into() } else { format!("{} · {}", c.args, c.about) }, group: "Commands" });
+            // A skill of the user's own takes the place of a command of the same name.
+            let mine = |name: &str| self.s.library.iter().any(|i| i.skill && i.active && !i.by_model_only && name[1..] == i.name);
+            let own = COMMANDS.iter().filter(move |c| !mine(c.name)).map(|c| Pick { name: c.name.into(), about: if c.args.is_empty() { c.about.into() } else { format!("{} · {}", c.args, c.about) }, group: "Commands" });
             let q = text[1..].to_lowercase();
-            return skills.chain(own).filter(|p| p.name.to_lowercase().contains(&q)).take(12).collect();
+            return skills.chain(own).filter(|p| p.name.to_lowercase().contains(&q)).take(40).collect();
         }
         let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
         if let Some(q) = last.strip_prefix('@') {

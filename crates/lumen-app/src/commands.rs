@@ -26,6 +26,10 @@ pub const COMMANDS: &[Command] = &[
     c("/changes", "", "See the files changed in this chat"),
     c("/new", "", "Start a new chat"),
     c("/style", "[name]", "Choose how the agent writes"),
+    c("/init", "[notes]", "Write or improve AGENTS.md"),
+    c("/review", "[what]", "Look for bugs in the changes"),
+    c("/security-review", "[what]", "Look for security holes in the changes"),
+    c("/simplify", "[what]", "Make the changes simpler"),
 ];
 
 /// "/goal all tests pass" → the command and "all tests pass". `None`: a message or a skill.
@@ -55,6 +59,12 @@ impl Shell {
                 self.go(Page::Settings, cx);
             }
             "/style" => self.send(Request::SetStyle { name: args.into() }),
+            // Texts that the daemon keeps: the window only says the name.
+            "/init" | "/review" | "/security-review" | "/simplify" if !self.s.connection.models.is_empty() => {
+                self.list.scroll_to_end();
+                self.send(Request::Send { session: self.some_session(), text: format!("{name} {args}").trim().into(), now: false });
+            }
+            "/init" | "/review" | "/security-review" | "/simplify" => self.error = "No model is connected. Open Settings and connect one.".into(),
             _ => self.error = "There is nothing in this chat yet.".into(),
         }
     }

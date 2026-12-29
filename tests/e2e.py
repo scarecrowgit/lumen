@@ -765,7 +765,18 @@ def events(l):
     l.p.terminate(); l.p.wait(20); assert "session.end" in seen(), seen(); l.start()
 
 
-SCENES = [(events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def built_in(l):
+    """`/review` and its like: nothing in the prompt, the text only when called, the user's own wins."""
+    g, p = plain_folder(l, **{".claude/commands/simplify.md": "MY-OWN-SIMPLIFY\n"})
+    say(l, "hello"); assert "security" not in json.dumps(g.asked[0]["messages"]).lower() and "real bugs" not in json.dumps(g.asked[0]), g.asked[0]
+    say(l, "/review only the api"); t = sent(g); assert "for real bugs" in t and t.rstrip().endswith("The user adds: only the api"), t[-900:]
+    say(l, "/security-review"); assert "security holes" in sent(g)
+    say(l, "/init"); assert "AGENTS.md" in sent(g)
+    say(l, "/simplify"); assert sent(g).count("MY-OWN-SIMPLIFY") == 1 and "simpler without changing" not in sent(g)
+    assert not l.state["library"] or all(i["command"] for i in l.state["library"]), l.state["library"]
+
+
+SCENES = [(built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

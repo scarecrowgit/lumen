@@ -150,13 +150,29 @@ pub fn commands_in(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
     out
 }
 
+/// Commands that come with the program. Their texts reach the model only when called; a skill or
+/// command of the user's with the same name takes their place.
+const BUILT_IN: [(&str, &str); 4] = [
+    ("init", include_str!("../commands/init.md")),
+    ("review", include_str!("../commands/review.md")),
+    ("security-review", include_str!("../commands/security-review.md")),
+    ("simplify", include_str!("../commands/simplify.md")),
+];
+
+fn built_in(name: &str, args: &str) -> Option<String> {
+    let text = BUILT_IN.iter().find(|c| c.0 == name)?.1;
+    let more = if args.is_empty() { String::new() } else { format!("\n\nThe user adds: {args}") };
+    Some(format!("Skill {name}, built in:\n{}{more}", text.trim_end()))
+}
+
 /// What `/name words` sends instead. `None`: there is no such skill, so it is a plain message.
 pub fn user(core: &Arc<Core>, chat: &str, name: &str, args: &str, stops: u64) -> Option<Result<String, Stop>> {
-    let (project, i) = core.with_quiet(|st| {
+    let found = core.with_quiet(|st| {
         let project = st.chats.get(chat)?.project.clone();
         let i = st.lib(&project).items.into_iter().find(|i| i.skill && i.active && !i.by_model_only && i.name == name)?;
         Some((project, i))
-    })?;
+    });
+    let Some((project, i)) = found else { return built_in(name, args).map(Ok) };
     let file = Path::new(&i.path);
     let dir = file.parent()?;
     let body = crate::library::front(i.body.as_deref()?).1;
