@@ -4,7 +4,7 @@
 use gpui::{Context, Window};
 use lumen_proto::*;
 
-use crate::shell::{Panel, Shell};
+use crate::shell::{Page, Panel, Shell};
 
 pub struct Command {
     pub name: &'static str,
@@ -25,6 +25,7 @@ pub const COMMANDS: &[Command] = &[
     c("/context", "", "See what the model sees"),
     c("/changes", "", "See the files changed in this chat"),
     c("/new", "", "Start a new chat"),
+    c("/style", "[name]", "Choose how the agent writes"),
 ];
 
 /// "/goal all tests pass" → the command and "all tests pass". `None`: a message or a skill.
@@ -36,7 +37,6 @@ pub fn parse(text: &str) -> Option<(&'static Command, &str)> {
 
 impl Shell {
     pub fn own_command(&mut self, name: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = args;
         let session = self.session_id();
         match name {
             "/compact" if !session.is_empty() => self.send(Request::Compact { session }),
@@ -50,6 +50,11 @@ impl Shell {
             "/context" => self.panel = Panel::Context,
             "/changes" => self.panel = Panel::Changes,
             "/new" => self.open_chat("", window, cx),
+            "/style" if args.is_empty() => {
+                self.tab = crate::settings::STYLE_TAB;
+                self.go(Page::Settings, cx);
+            }
+            "/style" => self.send(Request::SetStyle { name: args.into() }),
             _ => self.error = "There is nothing in this chat yet.".into(),
         }
     }

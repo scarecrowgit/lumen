@@ -6,6 +6,9 @@ use lumen_ui::*;
 
 use crate::shell::{Shell, cell, head, line, page};
 
+/// Where `/style` leads.
+pub const STYLE_TAB: usize = 5;
+
 impl Shell {
     pub fn test_connection(&mut self, use_env: bool, cx: &mut Context<Self>) {
         let endpoint = self.endpoint.read(cx).text().trim().to_owned();
@@ -70,7 +73,7 @@ impl Shell {
     }
 
     pub fn settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = row().gap(px(20.)).border_b_1().border_color(line_1()).children(["Models", "Permissions", "Sandbox", "MCP servers", "Folders"].iter().enumerate().map(|(i, t)| {
+        let tabs = row().gap(px(20.)).border_b_1().border_color(line_1()).children(["Models", "Permissions", "Sandbox", "MCP servers", "Folders", "Style"].iter().enumerate().map(|(i, t)| {
             let on = self.tab == i;
             div()
                 .id(("tab", i))
@@ -94,7 +97,8 @@ impl Shell {
             1 => self.permissions_tab(cx).into_any_element(),
             2 => self.sandbox_tab().into_any_element(),
             3 => self.servers_tab(cx).into_any_element(),
-            _ => self.folders_tab(cx).into_any_element(),
+            4 => self.folders_tab(cx).into_any_element(),
+            _ => self.style_tab(cx).into_any_element(),
         };
         page("settings")
             .child(row().items_end().gap(px(24.)).child(grow().display().child("Settings")).child(div().mono().subtle().child(select::text(self.s.settings_path.clone()))))
@@ -305,6 +309,30 @@ impl Shell {
             }))
     }
 
+    fn style_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.s.style.clone();
+        let mut list = vec![(String::new(), "Nothing is added to what the model is told.".to_owned(), String::new())];
+        list.extend(self.s.styles.iter().map(|s| (s.name.clone(), s.about.clone(), paths::tilde(&s.path))));
+        col()
+            .max_w(px(760.))
+            .child(div().pb(px(20.)).max_w(px(600.)).muted().child(select::text("How the agent writes to you, in every chat. A change reaches a running chat with your next message. Styles are Markdown files in output-styles/, in .claude or ~/.claude.")))
+            .children(list.into_iter().enumerate().map(|(i, (name, about, path))| {
+                let on = name == chosen;
+                let title = if name.is_empty() { "None".to_owned() } else { name.clone() };
+                line()
+                    .id(("style", i))
+                    .tab_index(0)
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(surface_1()))
+                    .focus_visible(|s| s.bg(surface_2()))
+                    .child(cell(40.).child(div().strong().truncate().child(title)).child(div().small().subtle().truncate().child(about)))
+                    .child(cell(48.).mono().subtle().child(div().truncate().child(path)))
+                    .child(cell(12.).small().strong().child(if on { "Chosen" } else { "" }))
+                    .on_click(cx.listener(move |s, _, _, _| s.send(Request::SetStyle { name: name.clone() })))
+            }))
+    }
+
     fn folders_tab(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let list: Vec<Project> = self.s.projects.iter().filter(|p| matches!(p.trust, Trust::Trusted | Trust::Changed)).cloned().collect();
         let off: Vec<Project> = self.s.projects.iter().filter(|p| p.trust == Trust::Declined).cloned().collect();
@@ -337,7 +365,7 @@ fn what_runs(p: &Project) -> String {
         1 => Some(format!("1 {one}")),
         n => Some(format!("{n} {many}")),
     };
-    [n("Automations", "automation", "automations"), n("Extensions", "extension", "extensions"), n("MCP servers", "MCP server", "MCP servers")].into_iter().flatten().collect::<Vec<_>>().join(", ")
+    [n("Automations", "automation", "automations"), n("Extensions", "extension", "extensions"), n("MCP servers", "MCP server", "MCP servers"), n("Skill commands", "skill command", "skill commands")].into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 /// What would happen to a command: the same code the daemon decides with.

@@ -438,6 +438,14 @@ pub struct LibItem {
     pub full: String,
 }
 
+/// A way of writing the user can pick, from `output-styles/*.md`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Style {
+    pub name: String,
+    pub about: String,
+    pub path: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
     pub word: String,
@@ -544,6 +552,11 @@ pub struct Snapshot {
     /// Kinds of helpers, shown beside the instructions.
     #[serde(default)]
     pub agents: Vec<LibItem>,
+    #[serde(default)]
+    pub styles: Vec<Style>,
+    /// The chosen one. Empty: none, and nothing about style is sent.
+    #[serde(default)]
+    pub style: String,
     pub automations: Vec<AutoView>,
     pub extensions: Vec<ExtView>,
     pub servers: Vec<ServerView>,
@@ -592,6 +605,8 @@ pub enum Request {
     RestartServer { name: String },
     SetRules { rules: Vec<Rule> },
     SetDefaultMode { mode: Mode },
+    /// An empty `name` for none.
+    SetStyle { name: String },
     SaveExtensionFields { path: String, values: Vec<(String, String)> },
     /// Stop the daemon: saves, ends jcode and running commands.
     Quit,

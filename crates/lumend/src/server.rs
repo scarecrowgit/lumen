@@ -277,6 +277,10 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             });
             core.save_settings()
         }
+        Request::SetStyle { name } => {
+            let project = view.lock().unwrap().project.clone();
+            core.set_style(&project, &name)
+        }
         Request::SetDefaultMode { mode } => {
             core.with(|st| st.set.default_mode = mode);
             core.save_settings()

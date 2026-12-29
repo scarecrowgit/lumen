@@ -643,6 +643,21 @@ impl Core {
         Ok(())
     }
 
+    /// The output style for every chat from its next message on; `""` or "none" for none.
+    pub fn set_style(&self, project: &str, name: &str) -> Result<()> {
+        let styles = self.st.lock().unwrap().lib(project).styles;
+        let none = name.is_empty() || name.eq_ignore_ascii_case("none");
+        let found = styles.iter().find(|s| s.name.eq_ignore_ascii_case(name)).map(|s| s.name.clone());
+        let Some(name) = found.or_else(|| none.then(String::new)) else {
+            let have: Vec<&str> = styles.iter().map(|s| s.name.as_str()).collect();
+            bail!("There is no style {name}. {}", if have.is_empty() { "Put one into output-styles/ first.".into() } else { format!("There are: {}.", have.join(", ")) });
+        };
+        self.with(|st| st.set.style = name);
+        self.save_settings()?;
+        self.refresh();
+        Ok(())
+    }
+
     /// Approve the present files of an extension and switch it on.
     pub fn approve_extension(&self, path: &str) -> Result<()> {
         let dir = Path::new(path);
@@ -785,6 +800,8 @@ impl Core {
             session,
             library: lib.map(|l| l.items.clone()).unwrap_or_default(),
             agents: lib.map(|l| l.agents.clone()).unwrap_or_default(),
+            styles: lib.map(|l| l.styles.clone()).unwrap_or_default(),
+            style: st.set.style.clone(),
             automations: lib
                 .into_iter()
                 .flat_map(|l| &l.autos)

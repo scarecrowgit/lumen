@@ -635,7 +635,22 @@ def subagents(l):
     assert "kind" not in agent["parameters"]["properties"], agent
 
 
-SCENES = [(subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def styles(l):
+    """An output style: nothing until one is chosen, then in a running chat from the next message."""
+    g, p = plain_folder(l, **{".claude/output-styles/short.md": "---\nname: Short\ndescription: Few words\n---\nAnswer in few words. STYLE-TEXT\n"})
+    assert l.state["styles"][0]["name"] == "Short" and l.state["style"] == "", (l.state["styles"], l.state["style"])
+    say(l, "one"); assert "STYLE-TEXT" not in sent(g) and "output" not in sent(g).lower(), sent(g)
+    l.send("set_style", name="nope"); l.told("There is no style nope")
+    l.send("set_style", name="short"); l.until("chosen", lambda s: s["style"] == "Short")
+    say(l, "two"); assert "STYLE-TEXT" in sent(g), sent(g)[-600:]
+    l.send("set_style", name=""); l.until("none", lambda s: s["style"] == "")
+    say(l, "three"); assert "no longer apply" in sent(g), sent(g)[-600:]
+    l.send("set_style", name="Short"); l.until("chosen", lambda s: s["style"] == "Short")
+    l.send("open_session", session=""); l.until("new", lambda s: s["session"]["id"] == ""); say(l, "fresh")
+    assert "STYLE-TEXT" in g.asked[-1]["messages"][0]["content"], g.asked[-1]["messages"][0]
+
+
+SCENES = [(styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

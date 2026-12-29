@@ -76,7 +76,7 @@ impl Shell {
                 col().flex_none().gap(px(10.)).child(row().gap(px(12.)).child(grow().mono().truncate().child(select::text(c.path.clone()))).child(div().small().muted().child(c.word.clone()))).child(code(("trust-diff", i), wrap_code(&c.diff), false))
             }));
         } else {
-            for g in ["Automations", "MCP servers", "Extensions"] {
+            for g in ["Automations", "MCP servers", "Skill commands", "Extensions"] {
                 let items: Vec<&Runnable> = p.runs.iter().filter(|r| r.group == g).collect();
                 if items.is_empty() {
                     continue;

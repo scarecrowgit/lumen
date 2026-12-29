@@ -22,7 +22,8 @@ fn text_of(i: &LibItem) -> String {
 
 /// Instructions that always load, as path → text.
 pub fn always(lib: &Library) -> BTreeMap<String, String> {
-    lib.items.iter().filter(|i| !i.skill && i.active && i.globs.is_empty()).map(|i| (i.path.clone(), text_of(i))).collect()
+    let style = lib.style.clone();
+    lib.items.iter().filter(|i| !i.skill && i.active && i.globs.is_empty()).map(|i| (i.path.clone(), text_of(i))).chain(style).collect()
 }
 
 /// The skills the model is told of.
@@ -39,6 +40,9 @@ pub fn system(lib: &Library, project: &str) -> String {
     let texts = always(lib);
     for i in lib.items.iter().filter(|i| texts.contains_key(&i.path)) {
         s += &format!("\n<instructions from=\"{}\">\n{}\n</instructions>\n", paths::tilde(&i.path), texts[&i.path].trim());
+    }
+    if let Some((path, text)) = &lib.style {
+        s += &format!("\n<instructions from=\"{}\">\n{text}\n</instructions>\n", paths::tilde(path));
     }
     if skills(lib).next().is_some() {
         s += "\nSkills. Open one with the skill tool when its description fits the task:\n";
@@ -91,6 +95,11 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
             let why = if !i.error.is_empty() { "This file can't be read" } else if !i.on { "Turned off" } else { "Paths didn't match" };
             not.push(item(short(i), i.tokens, why, &i.path));
         }
+    }
+    if let Some((path, text)) = &lib.style {
+        let changed = chat.is_some_and(|c| c.jcode != "" && c.sent.get(path) != Some(text));
+        let why = if changed { "Changed. Sent with your next message." } else { "Output style" };
+        inst.push(item(paths::tilde(path), tokens(text), why, path));
     }
     let count = skills(lib).count();
     let mut sk: Vec<CtxItem> = lib

@@ -10,7 +10,7 @@ use std::{
 };
 
 use lumen_proto::{
-    AutoView, ExtPart, ExtView, LibItem, Place, Runnable,
+    AutoView, ExtPart, ExtView, LibItem, Place, Runnable, Style,
     automation::{Automation, When, glob_any},
     paths,
 };
@@ -40,6 +40,9 @@ pub struct Library {
     pub autos: Vec<AutoView>,
     pub extensions: Vec<ExtView>,
     pub servers: Vec<ServerDef>,
+    pub styles: Vec<Style>,
+    /// The chosen style: (path, text). It goes wherever an instruction that always loads goes.
+    pub style: Option<(String, String)>,
     /// Kinds of helpers for the `agent` tool. Not among `items`: they are never instructions.
     pub agents: Vec<LibItem>,
     /// Files that were found but not loaded: (path, why).
@@ -283,6 +286,27 @@ impl Loader<'_> {
             it.note = format!("Not used here. {} has this name.", if win.place == Place::Personal { "A personal skill" } else { "A project skill" });
         }
         self.lib.items.push(it);
+    }
+
+    fn styles_in(&mut self, dir: &Path) {
+        for path in with_ext(dir, "md") {
+            let Ok(text) = read_fenced(&path, self.fence(&path).as_deref()) else {
+                self.lib.skipped.push((path, "This file can't be read".into()));
+                continue;
+            };
+            let (f, body) = front(&text);
+            let one = |k: &str| f.get(k).and_then(|v| v.first()).cloned();
+            let name = one("name").unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            // The project's own wins over the personal one of the same name.
+            if self.lib.styles.iter().any(|s| s.name == name) {
+                continue;
+            }
+            let path = path.display().to_string();
+            if name == self.set.style {
+                self.lib.style = Some((path.clone(), body.trim().to_owned()));
+            }
+            self.lib.styles.push(Style { name, about: one("description").unwrap_or_else(|| first_line(body)), path });
+        }
     }
 
     fn agents_in(&mut self, dir: &Path, place: Place, prefix: &str, enabled: bool) {
@@ -659,6 +683,14 @@ pub fn load(project: Option<&Path>, trusted: bool, set: &Settings, used: &BTreeM
     }
     for d in [cfg.join("agents"), claude.join("agents")] {
         l.agents_in(&d, Place::Personal, "", true);
+    }
+    if let Some(p) = project {
+        for d in [p.join(".lumen/output-styles"), p.join(".claude/output-styles")] {
+            l.styles_in(&d);
+        }
+    }
+    for d in [cfg.join("output-styles"), claude.join("output-styles")] {
+        l.styles_in(&d);
     }
     // Commands come after every skill: a skill of the same name wins.
     if let Some(p) = project {

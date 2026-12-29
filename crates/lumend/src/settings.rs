@@ -26,6 +26,8 @@ pub struct Settings {
     pub key_env: String,
     /// Switched off by the user: `skill:/path`, `file:/path`, `server:name`, `part:…`.
     pub off: BTreeSet<String>,
+    /// The chosen output style. Empty: none.
+    pub style: String,
     /// Extensions switched on. They start off.
     pub extensions: BTreeSet<String>,
     pub recent: Vec<PathBuf>,

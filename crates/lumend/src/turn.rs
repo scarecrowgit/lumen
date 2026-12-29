@@ -491,6 +491,8 @@ pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str, kind: O
         Some(k) => (format!("\n\n{}", k.prompt), k.model, Some(Arc::new(k.limits))),
         None => Default::default(),
     };
+    // The style is for what the user reads; a helper reports to the agent.
+    lib.style = None;
     let may = |name: &str| limits.as_ref().is_none_or(|l| l.permits(name));
     if !may("skill") {
         lib.items.retain(|i| !i.skill);
