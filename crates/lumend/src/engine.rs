@@ -305,10 +305,16 @@ impl Conn {
 
     /// Must follow every create and attach, before the first message.
     pub fn tools(&self, custom: &[Value]) -> Result<()> {
-        self.with_sid(json!({"req": "configure_tools", "tools": {"enabled": ["websearch"], "custom": custom}}))?;
+        self.configure(custom, true)
+    }
+
+    /// `web`: whether jcode's own web search is offered too.
+    pub fn configure(&self, custom: &[Value], web: bool) -> Result<()> {
+        let enabled: &[&str] = if web { &["websearch"] } else { &[] };
+        self.with_sid(json!({"req": "configure_tools", "tools": {"enabled": enabled, "custom": custom}}))?;
         // Trust, but check: a built-in shell or file tool here would go around the sandbox.
         let r = self.with_sid(json!({"req": "list_tools"}))?;
-        let known = |n: &str| n == "websearch" || custom.iter().any(|c| c["name"] == n);
+        let known = |n: &str| web && n == "websearch" || custom.iter().any(|c| c["name"] == n);
         if let Some(t) = r["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).find(|n| !known(n)) {
             bail!("jcode still offers its own tool {t}, so this chat was not started");
         }

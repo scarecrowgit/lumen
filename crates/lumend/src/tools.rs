@@ -46,6 +46,8 @@ pub struct Caller {
     pub idle: Arc<AtomicBool>,
     /// The chat's count of stops when this call came in.
     pub stops: u64,
+    /// What a kind of agent may call. `None`: everything its caller may.
+    pub limits: Option<Arc<crate::agents::Limits>>,
 }
 
 pub fn definitions(main: bool) -> Vec<Value> {
@@ -76,6 +78,9 @@ pub fn definitions(main: bool) -> Vec<Value> {
 pub fn all(core: &Core, project: &str, main: bool) -> Vec<Value> {
     let mut v = definitions(main);
     let st = core.st.lock().unwrap();
+    if main && let Some(k) = st.projects.get(project) {
+        crate::agents::describe(&mut v, &k.lib);
+    }
     for ((_, server), slot) in st.servers.iter().filter(|((p, _), _)| p == project) {
         for t in slot.server.iter().flat_map(|s| &s.tools) {
             v.push(json!({"name": mcp_name(server, &t.name), "description": t.about, "parameters": t.schema}));
@@ -750,8 +755,25 @@ impl Call<'_> {
             BUSY.fetch_sub(1, Ordering::SeqCst);
             return Err("Four agents are already working. Wait for one of them.".into());
         }
-        let row = self.row("Agent", task.lines().next().unwrap_or(""), "", Detail::Steps { steps: vec![] });
-        let r = crate::turn::subagent(self.core, self.who, row, &task).map_err(|e| format!("{e:#}"));
+        let kind = match text(a, "kind") {
+            "" => Ok(None),
+            name => {
+                let lib = self.core.st.lock().unwrap().lib(&self.who.project);
+                crate::agents::find(&lib, name).map(Some)
+            }
+        };
+        let kind = kind.inspect_err(|_| {
+            BUSY.fetch_sub(1, Ordering::SeqCst);
+        })?;
+        if let Some(k) = &kind {
+            self.core.with(|st| {
+                let path = st.lib(&self.who.project).agents.into_iter().find(|a| a.active && a.name == k.name).map(|a| a.path);
+                path.map(|p| st.used.insert(p, now_ms()))
+            });
+        }
+        let tag = kind.as_ref().map_or("", |k| k.name.as_str());
+        let row = self.row("Agent", task.lines().next().unwrap_or(""), tag, Detail::Steps { steps: vec![] });
+        let r = crate::turn::subagent(self.core, self.who, row, &task, kind).map_err(|e| format!("{e:#}"));
         BUSY.fetch_sub(1, Ordering::SeqCst);
         let last = r.as_ref().unwrap_or_else(|e| e).clone();
         self.done(row, r.is_ok(), |i| {
@@ -770,6 +792,7 @@ pub fn call(core: &Arc<Core>, who: &Caller, id: &str, name: &str, input: &Value)
     let c = Call { core, who, reply: Reply::new(core, who, id) };
     let r = match name {
         _ if crate::turn::stops(core, &who.chat) != who.stops => Err(STOPPED.into()),
+        _ if who.limits.as_ref().is_some_and(|l| !l.permits(name)) => Err(format!("This agent may not use {name}.")),
         "read" => c.read(input),
         "search" => c.search(input),
         "write" | "edit" => c.change(name, input),

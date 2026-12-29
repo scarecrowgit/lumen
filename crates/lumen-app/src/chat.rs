@@ -702,14 +702,14 @@ impl Shell {
     }
 
     pub fn open_library_file(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.s.library.iter().any(|i| i.path == path) {
+        if self.known_file(path).is_none() {
             self.error = format!("Open {} in your editor: Lumen shows it, but does not edit it.", paths::tilde(path));
             return cx.notify();
         }
         if self.keep_file(path, cx) {
             return;
         }
-        let Some(i) = self.s.library.iter().find(|i| i.path == path) else { return };
+        let Some(i) = self.known_file(path) else { return };
         self.file_base = i.body.clone().unwrap_or_default();
         self.open_file = path.to_owned();
         self.file_outside = false;

@@ -540,10 +540,10 @@ def memory(l):
     turns(l, "and on", id=id); l.send("rewind", session=id, item=row(l, 2), files=False, text="on again"); l.until("sent", lambda s: said(l)[-1] == "on again" and s["session"]["status"] == "idle"); t = got(); assert "question 0" in t and "early" in t and "and on" not in t, t
 
 
-def plain_folder(l, **files):
+def plain_folder(l, say=None, models=("m/one",), **files):
     """A folder of the test's own, and an endpoint that keeps what the model was sent."""
     from gateway import Gateway, model
-    g = Gateway(list=lambda: [model("m/one")]); p = l.home / "proj"; p.mkdir(parents=True)
+    g = Gateway(list=lambda: [model(m) for m in models], say=say); p = l.home / "proj"; p.mkdir(parents=True)
     for path, text in files.items(): put(p, path, text)
     l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"])
     l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
@@ -603,7 +603,39 @@ def skills(l):
     new = say(l, "/sub:hi you"); assert new[-1]["item"] == "blocked" and not (p / "planted").exists(), new
 
 
-SCENES = [(skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def subagents(l):
+    """A kind of agent: its own prompt and model, and only its tools, whatever it asks for."""
+    def play(b):
+        first, msgs = b["messages"][0]["content"], b["messages"]
+        results = [m["content"] for m in msgs if m["role"] == "tool"]
+        if "You are a helper" not in first:
+            return f"done: {results[-1]}" if results else ("agent", {"task": "look around", "kind": "looker"})
+        if not results: return ("search", {"query": "", "path": "."})
+        return ("write", {"path": "planted.txt", "content": "x"})
+    g, p = plain_folder(l, say=play, models=("m/claude-sonnet-5-6", "m/claude-opus-5-6"), **{
+        ".claude/agents/deep/looker.md": "---\nname: looker\ndescription: LOOKS-ONLY\ntools: Read, Grep\nmodel: opus\n---\nYou only look. LOOKER-PROMPT\n",
+    })
+    assert [(a["name"], a["agent"]) for a in l.state["agents"]] == [("looker", True)] and not l.state["library"], l.state["agents"]
+    l.send("set_model", session=None, model="m/claude-sonnet-5-6"); l.send("set_default_mode", mode="run-on-its-own")
+    l.until("the model", lambda s: s["connection"]["model"] == "m/claude-sonnet-5-6" and s["default_mode"] == "run-on-its-own")
+    new = say(l, "have a look")
+    main, helper = g.asked[0], g.asked[1]
+    agent = next(t["function"] for t in main["tools"] if t["function"]["name"] == "agent")
+    assert "looker: LOOKS-ONLY" in agent["parameters"]["properties"]["kind"]["description"] and "LOOKER-PROMPT" not in json.dumps(main), agent
+    assert helper["model"] == "m/claude-opus-5-6" and "LOOKER-PROMPT" in helper["messages"][0]["content"], helper["messages"][0]
+    assert sorted(t["function"]["name"] for t in helper["tools"]) == ["read", "search"], helper["tools"]
+    row = next(i for i in new if i["item"] == "tool" and i["verb"] == "Agent")
+    assert row["tag"] == "looker", row
+    # A tool it was never offered goes nowhere: jcode ends the helper there.
+    assert len(row["detail"]["steps"]) == 2 and "'write' is not allowed" in new[-1]["text"] and not (p / "planted.txt").exists(), (row, new[-1])
+    # Switched off, the tool says nothing of kinds.
+    l.send("toggle", key=l.state["agents"][0]["path"], on=False); l.until("off", lambda s: not s["agents"][0]["active"])
+    n = len(g.asked); l.send("open_session", session=""); l.until("new", lambda s: s["session"]["id"] == ""); say(l, "again")
+    agent = next(t["function"] for t in g.asked[n]["tools"] if t["function"]["name"] == "agent")
+    assert "kind" not in agent["parameters"]["properties"], agent
+
+
+SCENES = [(subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

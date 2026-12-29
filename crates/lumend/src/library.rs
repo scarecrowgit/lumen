@@ -40,6 +40,8 @@ pub struct Library {
     pub autos: Vec<AutoView>,
     pub extensions: Vec<ExtView>,
     pub servers: Vec<ServerDef>,
+    /// Kinds of helpers for the `agent` tool. Not among `items`: they are never instructions.
+    pub agents: Vec<LibItem>,
     /// Files that were found but not loaded: (path, why).
     pub skipped: Vec<(PathBuf, String)>,
     /// `mcp.json` files with an error, and the error.
@@ -283,6 +285,46 @@ impl Loader<'_> {
         self.lib.items.push(it);
     }
 
+    fn agents_in(&mut self, dir: &Path, place: Place, prefix: &str, enabled: bool) {
+        let mut files = vec![];
+        md_tree(dir, "", 3, &mut files);
+        for (path, _) in files {
+            let key = path.display().to_string();
+            let file = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let mut it = LibItem {
+                place,
+                agent: true,
+                path: key.clone(),
+                on: enabled && self.on(&key),
+                last_used_ms: self.used.get(&key).copied().unwrap_or(0),
+                ..Default::default()
+            };
+            match read_fenced(&path, self.fence(&path).as_deref()) {
+                Ok(text) => {
+                    let (f, body) = front(&text);
+                    let one = |k: &str| f.get(k).and_then(|v| v.first()).cloned();
+                    it.name = format!("{prefix}{}", one("name").unwrap_or(file));
+                    it.first = one("description").unwrap_or_else(|| first_line(body));
+                    it.tokens = tokens(body);
+                    it.active = it.on;
+                    it.body = Some(text);
+                }
+                Err(e) => {
+                    it.name = format!("{prefix}{file}");
+                    it.note = "This file can't be read.".into();
+                    it.error = e.to_string();
+                }
+            }
+            // As with skills, the first folder wins.
+            if let Some(win) = self.lib.agents.iter_mut().find(|x| x.name == it.name) {
+                win.note = "Another agent has this name. This one is used.".into();
+                it.active = false;
+                it.note = "Not used here. Another agent has this name.".into();
+            }
+            self.lib.agents.push(it);
+        }
+    }
+
     fn automations(&mut self, dir: &Path, place: Place, trusted: bool) {
         for path in with_ext(dir, "toml") {
             let text = fs::read_to_string(&path).unwrap_or_default();
@@ -381,11 +423,16 @@ impl Loader<'_> {
         }
         self.skills(&dir.join("skills"), Place::Extension, &prefix, v.on);
         self.commands(&dir.join("commands"), Place::Extension, &prefix, v.on);
+        let agents_from = self.lib.agents.len();
+        self.agents_in(&dir.join("agents"), Place::Extension, &prefix, v.on);
         self.automations(&dir.join("automations"), Place::Extension, live);
         self.servers(&dir.join("mcp.json"), &prefix, live);
         for i in &self.lib.items[from.0..] {
             let kind = if i.command { "Command" } else if i.skill { "Skill" } else { "Instruction" };
             parts.push(part(self, i.name.trim_start_matches(&prefix).into(), i.first.clone(), kind, i.path.clone()));
+        }
+        for a in &self.lib.agents[agents_from..] {
+            parts.push(part(self, a.name.trim_start_matches(&prefix).into(), a.first.clone(), "Agent", a.path.clone()));
         }
         for a in &self.lib.autos[from.1..] {
             if let Ok(p) = Automation::parse(&a.text) {
@@ -409,6 +456,7 @@ impl Loader<'_> {
             count("Instruction", "instruction", "instructions"),
             count("Skill", "skill", "skills"),
             count("Command", "command", "commands"),
+            count("Agent", "agent", "agents"),
             count("Automation", "automation", "automations"),
             count("MCP server", "server", "servers"),
         ]
@@ -467,7 +515,7 @@ pub fn runnable_files(dir: &Path) -> BTreeMap<String, String> {
     // Code an extension ships (a server, helper scripts) can sit anywhere in its folder.
     if dir.join("extension.toml").exists() {
         walk(dir, dir, &mut out, 4);
-        out.retain(|k, t| !(k.ends_with(".md") && (k.starts_with("rules/") || k.starts_with("skills/") || k.starts_with("commands/")) && crate::invoke::commands_in(t).is_empty()));
+        out.retain(|k, t| !(k.ends_with(".md") && (k.starts_with("rules/") || k.starts_with("skills/") || k.starts_with("commands/") || k.starts_with("agents/")) && crate::invoke::commands_in(t).is_empty()));
         let harmless = out.len() == 1;
         if harmless {
             out.clear();
@@ -603,6 +651,14 @@ pub fn load(project: Option<&Path>, trusted: bool, set: &Settings, used: &BTreeM
     }
     for d in [cfg.join("skills"), claude.join("skills")] {
         l.skills(&d, Place::Personal, "", true);
+    }
+    if let Some(p) = project {
+        for d in [p.join(".lumen/agents"), p.join(".claude/agents")] {
+            l.agents_in(&d, Place::Project, "", true);
+        }
+    }
+    for d in [cfg.join("agents"), claude.join("agents")] {
+        l.agents_in(&d, Place::Personal, "", true);
     }
     // Commands come after every skill: a skill of the same name wins.
     if let Some(p) = project {

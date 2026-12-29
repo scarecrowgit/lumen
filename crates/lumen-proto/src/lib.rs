@@ -427,6 +427,9 @@ pub struct LibItem {
     /// Not in the `/` menu; `/name` does not open it.
     #[serde(default)]
     pub by_model_only: bool,
+    /// A file of `agents/`: a kind of helper.
+    #[serde(default)]
+    pub agent: bool,
     /// What may follow `/name`, as the menu shows it.
     #[serde(default)]
     pub hint: String,
@@ -538,6 +541,9 @@ pub struct Snapshot {
     pub sessions: Vec<SessionMeta>,
     pub session: Option<SessionView>,
     pub library: Vec<LibItem>,
+    /// Kinds of helpers, shown beside the instructions.
+    #[serde(default)]
+    pub agents: Vec<LibItem>,
     pub automations: Vec<AutoView>,
     pub extensions: Vec<ExtView>,
     pub servers: Vec<ServerView>,

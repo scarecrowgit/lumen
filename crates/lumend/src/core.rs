@@ -662,7 +662,7 @@ impl Core {
         }
         let (known, projects, exts) = {
             let st = self.st.lock().unwrap();
-            let known = st.projects.values().any(|k| k.lib.items.iter().any(|i| i.path == path) || k.lib.autos.iter().any(|a| a.path == path));
+            let known = st.projects.values().any(|k| k.lib.items.iter().chain(&k.lib.agents).any(|i| i.path == path) || k.lib.autos.iter().any(|a| a.path == path));
             let exts: Vec<PathBuf> = st.projects.values().flat_map(|k| k.lib.extensions.iter().map(|e| PathBuf::from(&e.path))).collect();
             (known, st.projects.keys().map(PathBuf::from).collect::<Vec<_>>(), exts)
         };
@@ -784,6 +784,7 @@ impl Core {
                 .collect(),
             session,
             library: lib.map(|l| l.items.clone()).unwrap_or_default(),
+            agents: lib.map(|l| l.agents.clone()).unwrap_or_default(),
             automations: lib
                 .into_iter()
                 .flat_map(|l| &l.autos)

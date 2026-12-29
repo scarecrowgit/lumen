@@ -21,7 +21,7 @@ def models():
 
 
 class Gateway:
-    def __init__(self, port=0, list=models):
+    def __init__(self, port=0, list=models, say=None):
         self.asked = asked = []
 
         class H(BaseHTTPRequestHandler):
@@ -32,7 +32,14 @@ class Gateway:
                 b = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 asked.append(b)
                 part = lambda d, end=None: "data: " + json.dumps({"id": "g", "object": "chat.completion.chunk", "model": b["model"], "choices": [{"index": 0, "delta": d, "finish_reason": end}]}) + "\n\n"
-                self.reply("text/event-stream", part({"content": f"{b['model']} at {b.get('reasoning_effort', 'its own')} effort"}) + part({}, "stop") + "data: [DONE]\n\n")
+                # A scene's own script: a text, or (tool, arguments) to call one.
+                s = say(b) if say else f"{b['model']} at {b.get('reasoning_effort', 'its own')} effort"
+                if isinstance(s, str):
+                    body = part({"content": s}) + part({}, "stop")
+                else:
+                    call = {"index": 0, "id": f"call_{len(asked)}", "type": "function", "function": {"name": s[0], "arguments": json.dumps(s[1])}}
+                    body = part({"tool_calls": [call]}) + part({}, "tool_calls")
+                self.reply("text/event-stream", body + "data: [DONE]\n\n")
             def reply(self, kind, text):
                 t = text.encode(); self.send_response(200); self.send_header("content-type", kind); self.send_header("content-length", str(len(t))); self.end_headers(); self.wfile.write(t)
         self.http = ThreadingHTTPServer(("127.0.0.1", port), H)

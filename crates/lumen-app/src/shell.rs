@@ -375,7 +375,7 @@ impl Shell {
             let e = c.endpoint.clone();
             self.endpoint.update(cx, |f, cx| f.set_text(e, cx));
         }
-        if let Some(i) = self.s.library.iter().find(|i| i.path == self.open_file) {
+        if let Some(i) = self.known_file(&self.open_file) {
             let disk = i.body.clone().unwrap_or_default();
             if disk != self.file_base {
                 let mine = self.file.read(cx).text().to_owned();

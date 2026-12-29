@@ -7,6 +7,11 @@ use lumen_ui::*;
 use crate::shell::{Menu, Shell, bar, bar_title, cell, head, line, page};
 
 impl Shell {
+    /// A file of the Instructions page: an instruction, a skill, a command or an agent.
+    pub fn known_file(&self, path: &str) -> Option<&LibItem> {
+        self.s.library.iter().chain(&self.s.agents).find(|i| i.path == path)
+    }
+
     pub fn save_file(&mut self, cx: &mut Context<Self>) {
         let text = self.file.read(cx).text().to_owned();
         if self.open_file.is_empty() || text == self.file_base {
@@ -102,6 +107,7 @@ impl Shell {
         let rules: Vec<&LibItem> = self.s.library.iter().filter(|i| !i.skill).collect();
         let yes = rules.iter().filter(|i| loads(i)).count();
         let items = self.s.library.clone();
+        let agents = self.s.agents.clone();
         let mut body = col().gap(px(28.));
         body = body.child(
             div()
@@ -116,8 +122,14 @@ impl Shell {
         if self.naming.as_ref().is_some_and(|n| n.0 != "extension") {
             body = body.children(self.naming_box(cx));
         }
-        for (place, name) in [(Place::Personal, "Personal"), (Place::Project, "Project"), (Place::Extension, "From extensions")] {
-            let all: Vec<&LibItem> = items.iter().filter(|i| i.place == place).collect();
+        let placed = |p: Place| items.iter().filter(move |i| i.place == p).collect::<Vec<&LibItem>>();
+        let groups = [
+            (Place::Personal, "Personal", placed(Place::Personal)),
+            (Place::Project, "Project", placed(Place::Project)),
+            (Place::Extension, "From extensions", placed(Place::Extension)),
+            (Place::Extension, "Agents", agents.iter().collect()),
+        ];
+        for (place, name, all) in groups {
             if all.is_empty() {
                 continue;
             }
@@ -148,7 +160,7 @@ impl Shell {
                                 .child(div().small().subtle().truncate().child(i.first.clone()))
                                 .when(!i.note.is_empty(), |d| d.child(div().pt(px(2.)).small().text_color(ink()).child(i.note.clone()))),
                         )
-                        .when(!split, |d| d.child(cell(cols[1].1).child(if i.command { "Command" } else if i.skill { "Skill" } else { "Instruction" })))
+                        .when(!split, |d| d.child(cell(cols[1].1).child(if i.agent { "Agent" } else if i.command { "Command" } else if i.skill { "Skill" } else { "Instruction" })))
                         .child(cell(if split { 32. } else { cols[2].1 }).child(when))
                         .when(!split, |d| d.child(cell(cols[3].1).child(div().num().child(approx(i.tokens)))).when(!narrow, |d| d.child(cell(14.).child(ago(i.last_used_ms)))))
                         .child(cell(cols[cols.len() - 1].1).flex().justify_end().child(toggle(gpui::SharedString::from(format!("on-{}", i.path)), on).on_click(cx.listener(move |s, _, _, cx| {
@@ -168,7 +180,7 @@ impl Shell {
             }
             body = body.child(t);
         }
-        let empty = items.is_empty();
+        let empty = items.is_empty() && agents.is_empty();
         let folder = menu_button("folder", self.project_name(), self.menu == Menu::Folder).h(px(40.)).border_color(line_2()).px(px(12.));
         let popup = if self.shows(Menu::New) {
             Some(self.as_menu(
@@ -239,13 +251,13 @@ impl Shell {
     }
 
     fn file_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let i = self.s.library.iter().find(|i| i.path == self.open_file).cloned();
+        let i = self.known_file(&self.open_file).cloned();
         let name = i.as_ref().map(|i| i.name.clone()).unwrap_or_else(|| self.open_file.rsplit('/').next().unwrap_or("").to_owned());
         let dirty = self.file.read(cx).text() != self.file_base;
         let unreadable = i.as_ref().filter(|i| i.body.is_none()).map(|i| i.error.clone());
         let when = match &i {
             Some(i) if !i.globs.is_empty() => format!("For {}", i.globs.join(", ")),
-            Some(i) if i.skill => loads_when(i).into(),
+            Some(i) if i.skill || i.agent => loads_when(i).into(),
             _ => "Always".into(),
         };
         let fact = |k: &'static str, v: String, mono: bool| row().gap(px(12.)).child(div().w(px(64.)).flex_none().small().subtle().child(k)).child(grow().truncate().when(mono, |d| d.mono()).small().child(select::text(v)));
@@ -292,7 +304,7 @@ impl Shell {
                                     s.open_library_file(&p, cx);
                                 })))
                                 .child(small_button("keep", "Keep mine", false).on_click(cx.listener(|s, _, _, cx| {
-                                    let disk = s.s.library.iter().find(|i| i.path == s.open_file).and_then(|i| i.body.clone()).unwrap_or_default();
+                                    let disk = s.known_file(&s.open_file).and_then(|i| i.body.clone()).unwrap_or_default();
                                     (s.file_base, s.file_outside) = (disk, false);
                                     cx.notify();
                                 }))),
@@ -338,7 +350,7 @@ impl Shell {
 
 /// When the model gets an item without `paths`.
 fn loads_when(i: &LibItem) -> &'static str {
-    if i.by_user_only { "When you call it" } else if i.skill { "When needed" } else { "Always" }
+    if i.agent { "For its own task" } else if i.by_user_only { "When you call it" } else if i.skill { "When needed" } else { "Always" }
 }
 
 /// A menu row with an explanation under it.

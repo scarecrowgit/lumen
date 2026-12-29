@@ -276,7 +276,7 @@ fn adopt(core: &Arc<Core>, chat: &str, project: &str, sid: String, conn: Conn, r
         c.jcode = sid;
         c.live.conn = Some(conn.clone());
     });
-    let who = Caller { chat: chat.into(), project: project.into(), conn, sub: None, owed: Arc::default(), idle: Arc::default(), stops: 0 };
+    let who = Caller { chat: chat.into(), project: project.into(), conn, sub: None, owed: Arc::default(), idle: Arc::default(), stops: 0, limits: None };
     let core = core.clone();
     std::thread::spawn(move || listen(&core, &who, rx));
     Ok(())
@@ -484,13 +484,24 @@ pub fn stop(core: &Arc<Core>, chat: &str) {
     });
 }
 
-pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str) -> Result<String> {
+pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str, kind: Option<crate::agents::Kind>) -> Result<String> {
     let (conn, rx) = core.open_engine()?;
-    let lib = core.st.lock().unwrap().lib(&parent.project);
-    let system = context::system(&lib, &parent.project) + "\nYou are a helper working for another agent. Do the task and answer with the result only.";
+    let mut lib = core.st.lock().unwrap().lib(&parent.project);
+    let (prompt, model, limits) = match kind {
+        Some(k) => (format!("\n\n{}", k.prompt), k.model, Some(Arc::new(k.limits))),
+        None => Default::default(),
+    };
+    let may = |name: &str| limits.as_ref().is_none_or(|l| l.permits(name));
+    if !may("skill") {
+        lib.items.retain(|i| !i.skill);
+    }
+    let system = context::system(&lib, &parent.project) + "\nYou are a helper working for another agent. Do the task and answer with the result only." + &prompt;
     conn.create(&system)?;
-    conn.tools(&tools::all(core, &parent.project, false))?;
+    let mut defs = tools::all(core, &parent.project, false);
+    defs.retain(|t| may(t["name"].as_str().unwrap_or("")));
+    conn.configure(&defs, may("websearch"))?;
     tune(core, &parent.chat, Some(&conn))?;
+    other_model(core, &parent.chat, &conn, &model)?;
     let on = core.chat(&parent.chat, |c| {
         let on = c.live.stops == parent.stops;
         if on {
@@ -510,6 +521,7 @@ pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str) -> Resu
         owed: Arc::new(AtomicUsize::new(0)),
         idle: Arc::new(AtomicBool::new(false)),
         stops: parent.stops,
+        limits,
     };
     conn.send(task, None)?;
     let (mut text, mut id) = (String::new(), String::new());
@@ -535,6 +547,24 @@ pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str) -> Resu
         }
     }
     bail!("The agent was stopped.")
+}
+
+/// A kind of agent may ask for another model than the chat's.
+fn other_model(core: &Core, chat: &str, conn: &Conn, wanted: &str) -> Result<()> {
+    let Some((model, effort, anthropic)) = core.with_quiet(|st| {
+        let c = st.chats.get(chat)?;
+        let model = crate::agents::model_for(&st.conn.models, wanted, &c.model)?;
+        let takes = st.model(&model).is_some_and(|m| !m.efforts.is_empty());
+        let effort = takes.then(|| st.fit(&model, &c.effort));
+        Some((model, effort, crate::engine::is_anthropic(&st.conn.endpoint)))
+    }) else {
+        return Ok(());
+    };
+    conn.model(&model)?;
+    if let Some(e) = effort {
+        conn.effort(&model, &e, anthropic)?;
+    }
+    Ok(())
 }
 
 pub fn compact(core: &Arc<Core>, chat: &str) -> Result<()> {

@@ -110,7 +110,8 @@ pub fn account(st: &State, lib: &Library, project: &str, chat: Option<&Chat>) ->
         not.push(item(rel(project, p), 0, why, &p.display().to_string()));
     }
 
-    let own = tools::definitions(true);
+    let mut own = tools::definitions(true);
+    crate::agents::describe(&mut own, lib);
     let own_size: u32 = own.iter().map(|t| tokens(&t.to_string())).sum();
     let mut tl = vec![item(format!("{} built-in tools", own.len() + 2), own_size + 900, "Always", "")];
     let mut from_mcp = 0;
