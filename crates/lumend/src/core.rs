@@ -589,6 +589,7 @@ impl Core {
         if !usable {
             // Drop first: the old one holds the socket path.
             *e = None;
+            crate::manage::tidy(self);
             match Engine::start(provider) {
                 Ok(new) => *e = Some(new),
                 Err(err) => {

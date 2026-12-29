@@ -999,7 +999,7 @@ def joints(l):
     assert any(h["session"] == id and "Tusked" in h["line"] for h in l.asked("search", "found", text="tusked")["hits"])
     l.asked("export", "told", session=id, file="q"); t = (p / "q.md").read_text(); assert "## Question\n\nWhich walrus?" in t and "- Tusked: big" in t, t
     data = l.home / "data"; l.until("saved", lambda s: (data / "chats" / f"{id}.json").exists()); time.sleep(1.5)
-    saved = json.loads((data / "chats" / f"{id}.json").read_text()); assert len(saved["sessions"]) > 1, saved["sessions"]
+    saved = json.loads((data / "chats" / f"{id}.json").read_text()); assert saved["sessions"] == [saved["jcode"]], "the copy for the side question is not kept"
     kept = lambda: [f for sid in saved["sessions"] for f in (data / "jcode").rglob(sid + "*")]
     l.send("manage_chat", session=id, change={"do": "delete"}); l.until("gone", lambda s: not meta(l, id))
     time.sleep(8); assert not (data / "chats" / f"{id}.json").exists() and not kept() and not list((data / "out").iterdir()), (kept(), list((data / "out").iterdir()))
@@ -1043,7 +1043,7 @@ def search(l):
     one = turns(l, "hello walrus one"); l.send("open_session", session=""); l.until("new", lambda s: not s["session"]["id"]); two = turns(l, "hello two")
     l.send("manage_chat", session=one, change={"do": "archive", "on": True}); l.until("away", lambda s: meta(l, one)["archived"])
     other = socket.socket(socket.AF_UNIX); other.connect(l.s.getpeername()); f = other.makefile("rw"); other.settimeout(1.5)
-    f.write(json.dumps({"req": "hello", "protocol": 3}) + "\n"); f.flush()
+    f.write(json.dumps({"req": "hello", "protocol": 4}) + "\n"); f.flush()
     hits = l.asked("search", "found", text="WALRUS")["hits"]
     assert hits and all(h["session"] == one and h["archived"] and "walrus" in h["line"] for h in hits), hits
     assert l.state["session"]["id"] == two and hits[-1]["row"] == 0

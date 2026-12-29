@@ -179,6 +179,33 @@ impl Drop for Errand {
     }
 }
 
+/// Before the engine starts: sessions no chat goes on in, left when the daemon ended before an
+/// [`Errand`] was cleared away. The engine's folder is Lumen's own, nobody else's sessions are there.
+pub fn tidy(core: &Core) {
+    let data = paths::data();
+    let wanted = {
+        let st = core.st.lock().unwrap();
+        // A chat that could not be read may still need its session.
+        let known = |f: &Path| f.extension().is_none_or(|e| e != "json") || f.file_stem().is_some_and(|s| st.chats.contains_key(&*s.to_string_lossy()));
+        if !fs::read_dir(data.join("chats")).is_ok_and(|d| d.flatten().all(|f| known(&f.path()))) {
+            return;
+        }
+        st.chats.values().flat_map(|c| [Some(c.jcode.clone()), c.past.as_ref().map(|p| p.jcode.clone())]).flatten().collect::<Vec<_>>()
+    };
+    let there = fs::read_dir(data.join("jcode/jcode/sessions")).into_iter().flatten().flatten().map(|f| f.file_name().to_string_lossy().into_owned());
+    let left = unwanted(there, &wanted);
+    if !left.is_empty() {
+        forget_sessions(&data.join("jcode"), &left);
+    }
+}
+
+fn unwanted(files: impl Iterator<Item = String>, wanted: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = files.filter(|f| f.starts_with("session_")).map(|f| f.split('.').next().unwrap_or("").to_owned()).filter(|s| !wanted.contains(s)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// The engine's own record of a chat: files and folders named after one of its sessions.
 fn forget_sessions(root: &Path, sessions: &[String]) {
     let mine = |name: &str| sessions.iter().any(|s| s.len() > 8 && name.strip_prefix(s.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));
@@ -199,6 +226,12 @@ fn forget_sessions(root: &Path, sessions: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_sessions_no_chat_goes_on_in_are_left_over() {
+        let there = ["session_a_1.json", "session_a_1.journal.jsonl", "session_b_2.json", "session_b_2.bak", "index.db"].map(String::from);
+        assert_eq!(unwanted(there.into_iter(), &["session_a_1".into(), String::new()]), ["session_b_2"]);
+    }
 
     #[test]
     fn only_the_files_of_the_chats_own_sessions_go() {
