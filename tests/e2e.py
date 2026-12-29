@@ -936,7 +936,18 @@ def loop(l):
     l.send("loop", session=id, every="", text=""); l.until("stopped", lambda s: not s["session"]["repeat"] and s["session"]["items"][-1]["text"] == "Loop stopped")
 
 
-SCENES = [loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def spent(l):
+    """Every call's tokens are added up by model, side questions too; cached input counts once."""
+    from gateway import Gateway, model
+    g = Gateway(list=lambda: [model("m/one", context_length=100000), model("m/two", context_length=100000)], usage={"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107, "prompt_tokens_details": {"cached_tokens": 40}}); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    one = lambda n: {"model": "m/one", "input": 60 * n, "cache_read": 40 * n, "cache_write": 0, "output": 7 * n}
+    id = turns(l, "a", "b"); l.until("two calls", lambda s: s["session"]["usage"] == [one(2)])
+    l.send("btw", session=id, question="q"); l.until("and the side question", lambda s: s["session"]["usage"] == [one(3)])
+    l.send("set_model", session=id, model="m/two"); turns(l, "c", id=id); l.until("by model", lambda s: s["session"]["usage"] == [one(3), {**one(1), "model": "m/two"}])
+
+
+SCENES = [(spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):

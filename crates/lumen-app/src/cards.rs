@@ -16,6 +16,8 @@ pub struct Cards {
     ticked: (String, usize, Vec<usize>),
     /// The goal is shown in full.
     goal_open: bool,
+    /// The Context panel's scroll: `/usage` goes to its end.
+    pub context_scroll: gpui::ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -35,7 +37,7 @@ impl Cards {
                 }
             }),
         ];
-        Cards { change, own, ticked: Default::default(), goal_open: false, _subs: subs }
+        Cards { change, own, ticked: Default::default(), goal_open: false, context_scroll: Default::default(), _subs: subs }
     }
 }
 
@@ -301,6 +303,28 @@ impl Shell {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// The end of the Context panel: tokens by model, as the provider counted them.
+pub fn usage(spent: &[Spent]) -> Option<gpui::Div> {
+    (!spent.is_empty()).then(|| {
+        col().ml(px(20.)).pt(px(16.)).gap(px(10.)).border_t_1().border_color(line_1()).child(label("Token use")).children(spent.iter().map(|s| {
+            let parts = [("input", s.input), ("cache read", s.cache_read), ("cache write", s.cache_write), ("output", s.output)];
+            col()
+                .gap(px(2.))
+                .child(div().mono().truncate().child(select::text(s.model.clone())))
+                .children(parts.map(|(name, n)| row().gap(px(12.)).child(grow().small().subtle().child(name)).child(div().num().muted().child(select::text(many(n))))))
+        }))
+    })
+}
+
+/// "812", "34.1k", "2.40M"
+fn many(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
+        _ => format!("{:.2}M", n as f64 / 1e6),
     }
 }
 

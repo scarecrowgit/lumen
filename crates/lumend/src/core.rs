@@ -118,6 +118,7 @@ pub struct Chat {
     pub told_plan: bool,
     pub goal: Option<Goal>,
     pub repeat: Option<Repeat>,
+    pub spent: Vec<Spent>,
     pub updated_ms: u64,
     /// Started by an automation: its actions do not start other automations.
     pub from_auto: bool,

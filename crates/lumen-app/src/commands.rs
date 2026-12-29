@@ -23,6 +23,7 @@ pub const COMMANDS: &[Command] = &[
     c("/branch", "", "Start a new chat with this history"),
     c("/rewind", "", "Take back your last message"),
     c("/context", "", "See what the model sees"),
+    c("/usage", "", "See the tokens this chat has used"),
     c("/changes", "", "See the files changed in this chat"),
     c("/new", "", "Start a new chat"),
     c("/style", "[name]", "Choose how the agent writes"),
@@ -65,6 +66,10 @@ impl Shell {
                 }
             }
             "/context" => self.panel = Panel::Context,
+            "/usage" => {
+                self.panel = Panel::Context;
+                self.cards.context_scroll.scroll_to_bottom();
+            }
             "/changes" => self.panel = Panel::Changes,
             "/new" => self.open_chat("", window, cx),
             "/style" if args.is_empty() => {

@@ -399,11 +399,13 @@ fn listen(core: &Arc<Core>, who: &Caller, rx: mpsc::Receiver<Value>) {
     let chat = &who.chat;
     // jcode message id → row of the text being written.
     let mut open: Option<(String, usize)> = None;
+    let mut tally = crate::usage::Tally::default();
     for v in rx {
         // Kept open for undoing a rewind: the chat goes on elsewhere.
         if !core.st.lock().unwrap().chats.get(chat).is_some_and(|c| c.live.conn.as_ref().is_some_and(|now| now.same(&who.conn))) {
             continue;
         }
+        tally.see(core, chat, &v);
         match s(&v, "ev") {
             "text_delta" | "text_replace" => {
                 let (id, text, whole) = (s(&v, "message_id").to_owned(), s(&v, "text"), v["ev"] == "text_replace");
@@ -649,7 +651,9 @@ pub fn subagent(core: &Arc<Core>, parent: &Caller, row: u64, task: &str, kind: O
     };
     conn.send(task, None)?;
     let (mut text, mut id) = (String::new(), String::new());
+    let mut tally = crate::usage::Tally::default();
     for v in rx {
+        tally.see(core, &who.chat, &v);
         match s(&v, "ev") {
             "text_delta" | "text_replace" => {
                 if s(&v, "message_id") != id || v["ev"] == "text_replace" {

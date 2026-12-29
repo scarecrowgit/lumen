@@ -151,6 +151,7 @@ impl Shell {
             .child(
                 col()
                     .id("context-body")
+                    .track_scroll(&self.cards.context_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -169,7 +170,8 @@ impl Shell {
                                 .child(div().small().subtle().child(select::text("The originals stay in the chat history. Instructions load again afterwards."))),
                         )
                     })
-                    .child(rest),
+                    .child(rest)
+                    .children(crate::cards::usage(&s.usage)),
             )
             .children(turns)
     }

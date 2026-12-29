@@ -416,6 +416,21 @@ pub struct SessionView {
     pub goal: Option<Goal>,
     #[serde(default)]
     pub repeat: Option<Repeat>,
+    /// Tokens the chat has used, by model: subagents and side questions too.
+    #[serde(default)]
+    pub usage: Vec<Spent>,
+}
+
+/// As the provider counted them. No prices: they are not known here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spent {
+    pub model: String,
+    /// Input that was not read from a cache.
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

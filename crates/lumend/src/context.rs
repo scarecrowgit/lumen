@@ -269,6 +269,7 @@ pub fn view(st: &State, c: &Chat) -> SessionView {
         side: st.sides.get(&c.id).cloned(),
         goal: c.goal.clone(),
         repeat: c.repeat.clone(),
+        usage: c.spent.clone(),
     }
 }
 

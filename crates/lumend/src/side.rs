@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail};
 use lumen_proto::*;
 
-use crate::{context, core::Core, turn};
+use crate::{context, core::Core, turn, usage};
 
 const ASIDE: &str = "A side question, not a task: answer it briefly from what was said. You have no tools.";
 
@@ -40,8 +40,10 @@ pub fn ask(core: &Arc<Core>, chat: Option<&str>, project: &str, question: &str, 
         }
         conn.send(&body, Some(ASIDE))?;
         let (mut text, mut id) = (String::new(), String::new());
+        let mut tally = usage::Tally::default();
         loop {
             let v = events.recv_timeout(Duration::from_secs(180)).context("No answer came")?;
+            chat.iter().for_each(|c| tally.see(core, c, &v));
             match v["ev"].as_str().unwrap_or("") {
                 ev @ ("text_delta" | "text_replace") => {
                     let m = v["message_id"].as_str().unwrap_or("");
