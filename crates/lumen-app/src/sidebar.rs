@@ -85,10 +85,21 @@ impl Shell {
                         None => row
                             .child(grow().truncate().child(if c.title.is_empty() { "New chat".to_owned() } else { c.title.clone() }))
                             .when(!word.is_empty(), |d| d.child(div().small().subtle().child(word)))
-                            .child(quiet_icon(SharedString::from(format!("more-{}", c.id)), "more", "Rename, pin, archive, delete", group).on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                                s.open_chat_menu(more.clone(), e.position(), cx);
-                            })))
+                            .child(
+                                // No tooltip: it would lie over the menu the button opens.
+                                icon_button(SharedString::from(format!("more-{}", c.id)), "", false)
+                                    .min_w(px(28.))
+                                    .h(px(28.))
+                                    .px(px(5.))
+                                    .opacity(0.)
+                                    .group_hover(group, |s| s.opacity(1.))
+                                    .focus_visible(|s| s.opacity(1.))
+                                    .child(icon("more", 16.).text_color(ink_muted()))
+                                    .on_click(cx.listener(move |s, e: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        s.open_chat_menu(more.clone(), e.position(), cx);
+                                    })),
+                            )
                             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |s, e: &gpui::MouseDownEvent, _, cx| s.open_chat_menu(right.clone(), e.position, cx)))
                             .on_click(cx.listener(move |s, _, w, cx| s.open_chat(&id, w, cx))),
                     };

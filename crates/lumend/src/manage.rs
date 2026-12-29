@@ -78,6 +78,10 @@ fn edit(core: &Core, chat: &str, f: impl FnOnce(&mut Chat)) -> Result<()> {
 
 /// Stop what runs, forget the chat, remove its own files. Nothing outside Lumen's data folder.
 fn delete(core: &Arc<Core>, chat: &str) -> Result<()> {
+    // Its files are found by its id: only one that Lumen gives may name them.
+    if chat.is_empty() || !chat.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("The chat is gone");
+    }
     // So that `save` cannot have the chat in hand and write it back.
     let writing = core.saving.lock().unwrap();
     let mut c = core.with(|st| st.chats.remove(chat)).context("The chat is gone")?;

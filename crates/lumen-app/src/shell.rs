@@ -110,6 +110,8 @@ pub struct Shell {
     /// Words about lines of the changes, for the next message, and the line being written about.
     pub comments: Vec<crate::comments::Comment>,
     pub commenting: Option<crate::comments::Commenting>,
+    /// Give the message field the keys with the next frame.
+    pub to_field: bool,
     pub checks: Vec<Check>,
     /// Words about something that was done, above the message field.
     pub notice: String,
@@ -248,6 +250,7 @@ impl Shell {
             attached: vec![],
             comments: vec![],
             commenting: None,
+            to_field: false,
             checks: vec![],
             notice: String::new(),
             earlier: vec![],
@@ -671,7 +674,7 @@ impl Shell {
         } else if self.page == Page::Chat && self.finding.take().is_some() {
             self.lit = None;
         } else if matches!(self.page, Page::Help | Page::Status) {
-            self.page = Page::Chat;
+            (self.page, self.to_field) = (Page::Chat, true);
         } else if self.page == Page::Chat && self.panel != Panel::None {
             self.panel = Panel::None;
         } else if !self.open_file.is_empty() && self.page == Page::Instructions && self.file.read(cx).text() == self.file_base {
@@ -744,6 +747,9 @@ impl Render for Shell {
         cx.on_next_frame(window, move |s, window, cx| {
             if s.moving.take() {
                 cx.notify();
+            }
+            if std::mem::take(&mut s.to_field) {
+                return window.focus(&s.composer.focus_handle(cx), cx);
             }
             // Something took the focus since: it is not drawn yet, so it only looks lost.
             // The frame that draws it looks again.

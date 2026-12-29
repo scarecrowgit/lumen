@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pictures of every screen, taken in headless sessions side by side.
 usage: tour.py bin-dir out-dir [flow ...]"""
-import http.server, json, os, signal, socket, subprocess, sys, threading, time
+import http.server, json, os, signal, socket, struct, subprocess, sys, threading, time, zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from stage import Stage
@@ -540,6 +540,120 @@ PLAN_ASK, FIRST, SECOND, SEND = (712, 627), (840, 526), (840, 572), (534, 627)
 
 
 FLOWS = {"turns": (turns, {}), "taught": (taught, {}), "drafts": (drafts, {}), "asking": (asking, {}), "rules": (rules, {}), "far": (far, {}), "heavy": (heavy, {"before": seed_heavy}), "gone": (gone, {}), "back": (back, {}), "small": (small, {"w": 760}), "untrusted": (untrusted, {}), "address": (address, {"args": ()}), "menus": (menus, {}), "copying": (copying, {}), "moving": (moving, {"LUMEN_REDUCED_MOTION": "0", "LUMEN_DEMO_PACE": "1"}), "models": (models, {}), "update": (update, {"before": old_daemon}), "quick": (quick, {}), "folder": (folder, {"before": portal, "args": ()}), "no_portal": (no_portal, {"args": ()}), "typing": (typing, {}), "long": (long, {"before": seed_long}), "start": (start, {}), "story": (story, {}), "library": (library, {}), "autos": (autos, {}), "narrow": (narrow, {"w": 760})}
+
+
+def right_click(s, x, y):
+    s.mouse.move(x, y); time.sleep(0.05)
+    for down in (1, 0): s.mouse.msg(5, 2, struct.pack("<III", s.mouse.now(), 0x111, down)); s.mouse.msg(5, 4, b""); time.sleep(0.03)
+    time.sleep(0.3)
+
+
+def paste(s): return s.tool("wl-paste", "-n").stdout
+def field(s):
+    """The text of the message field, by way of the clipboard."""
+    subprocess.run(["wl-copy", "--clear"], env=s.env); s.key("a", "ctrl"); s.key("c", "ctrl"); time.sleep(0.2); return paste(s)
+def sess(s): return s.state["session"]
+def users(s): return [i["text"] for i in sess(s)["items"] if i["item"] == "user"]
+def quiet(x): return x["session"] and x["session"]["status"] == "idle"
+
+
+def two_chats(s, mode="work-in-folder"):
+    s.ready(mode=mode)
+    s.send("send", session=None, text="hello first", now=False); s.chat("idle"); one = sess(s)["id"]
+    s.send("open_session", session=""); s.until("new", lambda x: not x["session"]["id"])
+    s.send("send", session=None, text="hello second", now=False); s.until("second", lambda x: len(x["sessions"]) == 2 and quiet(x)); two = sess(s)["id"]
+    s.click(100, 322); time.sleep(0.5)
+    return one, two
+
+
+def chat_menu(s):
+    """A chat's menu in the list: rename in place, pin, archive, delete after a question."""
+    one, two = two_chats(s)
+    meta = lambda x, i: next((c for c in x["sessions"] if c["id"] == i), None)
+    right_click(s, 100, 358); s.shot("cm-menu")
+    s.click(130, 372); time.sleep(0.3); s.shot("cm-renaming"); s.key("a", "ctrl"); s.type("Older one"); s.key("Return"); s.until("renamed", lambda x: meta(x, one)["title"] == "Older one")
+    right_click(s, 100, 358); s.click(130, 408); s.until("pinned", lambda x: meta(x, one)["pinned"]); time.sleep(0.4); s.shot("cm-pinned")
+    s.mouse.move(100, 322); time.sleep(0.3); s.shot("cm-hover"); s.click(208, 322); time.sleep(0.3); s.shot("cm-button"); s.click(260, 420); s.until("archived", lambda x: meta(x, one)["archived"]); time.sleep(0.4); s.shot("cm-archived")
+    right_click(s, 100, 322); s.click(130, 444); time.sleep(0.4); s.shot("cm-delete"); s.key("Escape"); time.sleep(0.3); assert meta(s.state, two), "Escape deleted it"
+    right_click(s, 100, 322); s.click(130, 444); time.sleep(0.4); s.click(510, 300); time.sleep(0.5); s.shot("cm-deleted")
+    s.until("deleted", lambda x: not meta(x, two) and meta(x, one))
+    # By command, in an open chat.
+    s.key("k", "ctrl"); s.type("Older"); s.key("Return"); time.sleep(0.5); s.shot("cm-open-archived")
+    s.type("/rename Third name"); s.key("Return"); s.until("by command", lambda x: meta(x, one)["title"] == "Third name")
+
+
+def keys(s):
+    """Modes, effort, models, help, stopping, rewinding and earlier messages from the keyboard."""
+    from gateway import Gateway
+    s.ready(); s.click(700, 830)
+    s.key("Tab", "shift"); s.until("mode", lambda x: x["default_mode"] == "work-in-folder")
+    s.send("open_session", session=""); s.until("state", lambda x: x["session"]); time.sleep(0.3)
+    s.send("send", session=None, text="hello alpha", now=False); s.chat("idle"); s.click(100, 322); time.sleep(0.4); s.click(700, 830)
+    was = sess(s)["mode"]; s.key("Tab", "shift"); s.until("next mode", lambda x: x["session"]["mode"] != was)
+    s.send("send", session=sess(s)["id"], text="hello beta", now=False); s.until("beta", lambda x: len(users(s)) == 2 and quiet(x)); time.sleep(0.4)
+    s.key("Up"); time.sleep(0.4); assert field(s) == "hello beta", paste(s)
+    s.key("a", "ctrl"); s.key("BackSpace"); s.key("Up"); time.sleep(0.4); s.key("Up"); time.sleep(0.2); s.shot("k-up"); assert field(s) == "hello alpha", paste(s)
+    s.key("Right"); s.key("Down"); time.sleep(0.2); assert field(s) == "hello beta", paste(s)
+    s.key("Right"); s.key("Down"); time.sleep(0.2); s.type("z"); assert field(s) == "z", paste(s); s.key("BackSpace")
+    s.key("r", "ctrl"); time.sleep(0.5); s.type("alp"); time.sleep(0.2); s.shot("k-search"); s.key("Return"); time.sleep(0.3); assert field(s) == "hello alpha", paste(s); s.key("BackSpace")
+    s.type("?"); time.sleep(0.4); s.shot("k-help"); s.key("Escape"); time.sleep(0.4); s.shot("k-back")
+    # Escape stops what runs; twice in an empty field it takes the last message back.
+    s.send("set_mode", session=sess(s)["id"], mode="work-in-folder"); s.click(700, 830); s.type("Run something slow"); s.key("Return"); s.until("working", lambda x: x["session"]["status"] == "working"); time.sleep(0.5)
+    s.key("Escape"); s.until("stopped", quiet); time.sleep(0.5); s.shot("k-stopped")
+    n = len(users(s)); s.key("Escape"); s.key("Escape"); s.until("rewound", lambda x: len(users(s)) == n - 1 and x["session"]["rewound"]); time.sleep(0.4); s.shot("k-rewound"); assert field(s) == "Run something slow", paste(s); s.key("BackSpace")
+    g = Gateway(); s.send("connect", endpoint=g.url, key="k", use_env=False); s.until("models", lambda x: x["connection"]["model"] == "cc/claude-opus-5-6")
+    s.key("n", "ctrl"); time.sleep(0.6); s.click(700, 830)
+    s.key("Up", "shift"); s.until("more", lambda x: x["connection"]["effort"] == "low"); s.key("Up", "shift"); s.until("still more", lambda x: x["connection"]["effort"] == "medium")
+    s.key("Down", "shift"); s.until("less", lambda x: x["connection"]["effort"] == "low")
+    s.key("p", "alt"); time.sleep(0.4); s.shot("k-models"); s.type("sonnet"); s.key("Return"); s.until("chosen", lambda x: "sonnet" in x["connection"]["model"])
+
+
+def slash(s):
+    """The window's commands, their values, what is found in all chats and in the open one."""
+    one, two = two_chats(s); s.click(700, 830)
+    s.type("/mode "); time.sleep(0.3); s.shot("c-values"); s.type("run"); s.key("Return"); s.until("mode", lambda x: x["session"]["mode"] == "run-on-its-own")
+    s.type("/mode ask"); s.key("Return"); s.until("mode", lambda x: x["session"]["mode"] == "ask-first")
+    s.type("/copy"); s.key("Return"); time.sleep(0.3); s.shot("c-copied"); assert "script" in paste(s), paste(s)
+    s.type("/export"); s.key("Return"); time.sleep(0.3); assert paste(s).startswith("# hello second"), paste(s)
+    s.type("/export talk"); s.key("Return"); s.wait(lambda: (s.project / "talk.md").exists(), "the file"); time.sleep(0.3); s.shot("c-export")
+    s.type("/status"); s.key("Return"); time.sleep(0.8); s.shot("c-status"); s.key("Escape"); time.sleep(0.4)
+    s.type("/"); time.sleep(0.3); s.shot("c-menu"); s.key("Escape"); s.key("BackSpace")
+    s.type("/resume"); s.key("Return"); time.sleep(0.4); s.shot("c-resume"); s.type("first"); time.sleep(0.5); s.shot("c-found")
+    s.key("Down"); s.key("Return"); time.sleep(0.8); s.shot("c-jumped")
+    # Which chat the window has open shows in whose name changes.
+    s.type("/rename Found one"); s.key("Return"); s.until("the found chat", lambda x: any(c["id"] == one and c["title"] == "Found one" for c in x["sessions"]))
+    s.key("f", "ctrl"); time.sleep(0.3); s.type("scr"); time.sleep(0.3); s.shot("c-find"); s.key("Return"); s.key("Return", "shift"); s.key("Escape"); time.sleep(0.3); s.shot("c-closed")
+    s.type("after"); assert field(s) == "after", "the field does not get the keys back"
+
+
+def picture(s):
+    """A pasted picture: previewed, removed, sent, shown, and back with its message."""
+    s.ready(); s.click(700, 830)
+    ppm = b"P6 64 48 255\n" + bytes((x * 4 % 256) for x in range(64 * 48 * 3))
+    png = s.base / "p.png"; (s.base / "p.ppm").write_bytes(ppm)
+    def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + ppm[13 + y * 192:13 + (y + 1) * 192] for y in range(48)))) + chunk(b"IEND", b"")
+    png.write_bytes(data)
+    def clip(): subprocess.run(["wl-copy", "--type", "image/png"], stdin=png.open("rb"), env=s.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(0.3)
+    clip(); s.key("v", "ctrl"); time.sleep(0.6); s.shot("i-preview")
+    s.type("hello picture"); s.key("Return"); s.chat("idle"); time.sleep(0.6); s.click(100, 322); time.sleep(0.8); s.shot("i-sent")
+    text = users(s)[0]; assert text.startswith("hello picture\n[image: "), text
+    kept = list((s.base / "h/data/images" / sess(s)["id"]).iterdir()); assert [k.read_bytes() for k in kept] == [data], kept
+    s.click(700, 830); s.type("/rewind"); s.key("Return"); s.until("taken back", lambda x: not x["session"]["items"]); time.sleep(0.8); s.shot("i-back"); assert field(s) == "hello picture", paste(s)
+    s.key("Return"); s.until("sent again", lambda x: users(s) == [text] and quiet(x))
+
+
+def commented(s):
+    """A line of a change gets a comment, which goes with the next message."""
+    s.ready(mode="work-in-folder")
+    s.send("send", session=None, text="Sessions expire", now=False); s.chat("idle"); s.click(100, 322); time.sleep(0.5)
+    s.key("k", "ctrl"); s.type("review changes"); s.key("Return"); time.sleep(0.6); s.shot("m-changes")
+    s.click(1180, 250); time.sleep(0.4); s.shot("m-field"); s.type("why here?"); s.key("Return"); time.sleep(0.4); s.shot("m-chip")
+    s.type("Look again"); s.key("Return"); s.until("sent", lambda x: len(users(s)) == 2)
+    got = users(s)[1]; assert got.startswith("Look again\n\nComments on the changes:\n- app/") and got.endswith(": why here?"), got
+
+
+FLOWS |= {"chat_menu": (chat_menu, {}), "keys": (keys, {}), "slash": (slash, {}), "picture": (picture, {}), "commented": (commented, {})}
 
 
 def play(name):
