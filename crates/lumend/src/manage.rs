@@ -142,6 +142,43 @@ fn delete(core: &Arc<Core>, chat: &str) -> Result<()> {
     Ok(())
 }
 
+/// A session for one errand: a side question's copy, a helper's. It may hold the whole
+/// conversation, so it goes when the errand is over and does not wait for the chat's end.
+pub struct Errand {
+    core: Arc<Core>,
+    chat: Option<String>,
+    sid: String,
+    conn: Conn,
+}
+
+impl Errand {
+    pub fn new(core: &Arc<Core>, chat: Option<&str>, sid: &str, conn: &Conn) -> Errand {
+        // Should the daemon be killed before the end, deleting the chat still finds it.
+        if let Some(c) = chat {
+            core.chat(c, |c| c.sessions.push(sid.to_owned()));
+        }
+        Errand { core: core.clone(), chat: chat.map(str::to_owned), sid: sid.to_owned(), conn: conn.clone() }
+    }
+}
+
+impl Drop for Errand {
+    fn drop(&mut self) {
+        let _ = self.conn.cancel();
+        self.conn.close();
+        let sid = std::mem::take(&mut self.sid);
+        if let Some(c) = &self.chat {
+            self.core.chat(c, |c| c.sessions.retain(|s| *s != sid));
+        }
+        std::thread::spawn(move || {
+            // The engine may write it down once more after the connection is closed.
+            for wait in [0, 500, 1500, 5000] {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                forget_sessions(&paths::data().join("jcode"), std::slice::from_ref(&sid));
+            }
+        });
+    }
+}
+
 /// The engine's own record of a chat: files and folders named after one of its sessions.
 fn forget_sessions(root: &Path, sessions: &[String]) {
     let mine = |name: &str| sessions.iter().any(|s| s.len() > 8 && name.strip_prefix(s.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')));

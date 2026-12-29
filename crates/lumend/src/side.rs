@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use anyhow::{Context, Result, bail};
 use lumen_proto::*;
 
-use crate::{context, core::Core, turn, usage};
+use crate::{context, core::Core, manage::Errand, turn, usage};
 
 const ASIDE: &str = "A side question, not a task: answer it briefly from what was said. You have no tools.";
 
@@ -21,10 +21,8 @@ pub fn ask(core: &Arc<Core>, chat: Option<&str>, project: &str, question: &str, 
         Some(c) => turn::copy_session(core, c)?,
         None => None,
     };
-    if let (Some(c), Some(sid)) = (chat, &copy) {
-        remember(core, c, sid);
-    }
     let (conn, events) = core.open_engine()?;
+    let mut errand = copy.as_ref().map(|sid| Errand::new(core, chat, sid, &conn));
     let r = (|| {
         let body = match &copy {
             Some(sid) => {
@@ -34,7 +32,7 @@ pub fn ask(core: &Arc<Core>, chat: Option<&str>, project: &str, question: &str, 
             None => {
                 let lib = core.st.lock().unwrap().lib(&project);
                 let sid = conn.create(&context::system(&lib, &project))?;
-                chat.iter().for_each(|c| remember(core, c, &sid));
+                errand = Some(Errand::new(core, chat, &sid, &conn));
                 told + question
             }
         };
@@ -67,14 +65,9 @@ pub fn ask(core: &Arc<Core>, chat: Option<&str>, project: &str, question: &str, 
             }
         }
     })();
-    let _ = conn.cancel();
+    drop(errand);
     conn.close();
     r
-}
-
-/// So that deleting the chat takes what jcode wrote for the question along.
-fn remember(core: &Core, chat: &str, sid: &str) {
-    core.chat(chat, |c| c.sessions.push(sid.to_owned()));
 }
 
 /// `/btw`: the answer grows in the card above the field.

@@ -15,7 +15,7 @@ class Tour(Stage):
         path = self.wait(lambda: next(iter((self.base / "r").glob("lumen-*/lumend.sock")), None), "lumend")
         self.c = socket.socket(socket.AF_UNIX); self.c.connect(str(path)); self.f = self.c.makefile("rw"); self.state = None
         threading.Thread(target=self.listen, daemon=True).start()
-        self.send("hello", protocol=3)
+        self.send("hello", protocol=4)
     def listen(self):
         try:
             for l in self.f:

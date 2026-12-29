@@ -43,7 +43,7 @@ class Lumen:
         self.state, self.errors, self.replies = None, [], {}
         self.cv = threading.Condition()
         threading.Thread(target=self.listen, args=(self.f,), daemon=True).start()
-        self.send("hello", protocol=3)
+        self.send("hello", protocol=4)
 
     def listen(self, f):
         try:
@@ -881,6 +881,11 @@ def btw(l):
     l.p.terminate(); l.p.wait(8); l.start(); l.until("again", lambda s: s["connection"]["state"]["state"] == "connected"); l.send("open_session", session=id); l.until("the chat", lambda s: s["session"] and s["session"]["id"] == id)
     l.send("btw", session=id, question="still?"); a = answered("still?"); assert "zebra" in json.dumps(g.asked[-1]["messages"]), a
     turns(l, "and after", id=id); assert "zebra" in json.dumps(g.asked[-1]["messages"])
+    # The copies made for the questions are gone from the disk; the chat's own session is not.
+    kept = lambda: sorted({f.name.split(".")[0] for f in l.home.rglob("jcode/sessions/session_*")})
+    end = time.time() + 12
+    while len(kept()) > 1 and time.time() < end: time.sleep(0.3)
+    time.sleep(1); assert len(kept()) == 1, kept()
 
 
 def btw_busy(l):
