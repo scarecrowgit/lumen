@@ -232,6 +232,13 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
             core.chat(&id, |c| c.mode = Mode::Plan);
             turn::send(core, &id, &text, false)
         }
+        Request::Shell { session, command } => {
+            let id = match session.filter(|s| !s.is_empty()) {
+                Some(s) => s,
+                None => new_chat(core, view, &format!("!{command}"))?,
+            };
+            crate::shell::run(core, &id, &command)
+        }
         Request::Stop { session } => {
             turn::stop(core, &session);
             Ok(())

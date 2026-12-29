@@ -94,6 +94,10 @@ impl Shell {
             return vec![];
         }
         let text = self.composer.read(cx).text();
+        // A shell command: `/` and `@` are its own.
+        if text.starts_with('!') {
+            return vec![];
+        }
         if text.starts_with('/') && !text.contains(char::is_whitespace) {
             let skills = self.s.library.iter().filter(|i| i.skill && i.active && !i.by_model_only).map(|i| Pick {
                 name: format!("/{}", i.name),
@@ -188,6 +192,14 @@ impl Shell {
         if let Some((c, args)) = commands::parse(&text) {
             self.composer.update(cx, |c, cx| c.set_text("", cx));
             return self.own_command(c.name, args, window, cx);
+        }
+        if let Some(command) = text.strip_prefix('!').map(str::trim) {
+            if !command.is_empty() {
+                self.composer.update(cx, |c, cx| c.set_text("", cx));
+                self.list.scroll_to_end();
+                self.send(Request::Shell { session: self.some_session(), command: command.to_owned() });
+            }
+            return;
         }
         if self.s.connection.models.is_empty() {
             self.error = "No model is connected. Open Settings and connect one.".into();
@@ -545,6 +557,7 @@ impl Shell {
 
     fn write_box(&mut self, s: &SessionView, quiet: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let draft = !self.composer.read(cx).text().trim().is_empty();
+        let shell = self.composer.read(cx).text().trim_start().starts_with('!');
         let working = s.status == Status::Working;
         let asking = s.status == Status::Waiting;
         select::area("box");
@@ -607,9 +620,10 @@ impl Shell {
                     .child(menu_button("model", model, self.menu == Menu::Model).relative().child(self.spot("model")).on_click(cx.listener(|s, _, w, cx| s.toggle_models(w, cx))))
                     .children(effort.map(|e| menu_button("effort", e, self.menu == Menu::Effort).relative().child(self.spot("effort")).on_click(cx.listener(|s, _, _, cx| s.flip(Menu::Effort, cx)))))
                     .child(grow())
+                    .when(shell, |d| d.child(div().pr(px(8.)).child(label("Shell command · runs in the sandbox"))))
                     .when(working, |d| {
                         d.child(motion::working("working", div().small().pr(px(8.)).child("Working…")))
-                            .when(draft, |d| d.child(small_button("now", "Send now", false).on_click(cx.listener(|s, _, w, cx| s.submit(true, w, cx)))))
+                            .when(draft && !shell, |d| d.child(small_button("now", "Send now", false).on_click(cx.listener(|s, _, w, cx| s.submit(true, w, cx)))))
                     })
                     .when(working || asking && !draft, |d| {
                         d.child(button("stop", "", false).w(px(40.)).px(px(0.)).child(div().size(px(10.)).rounded(px(2.)).bg(ink_strong())).on_click(cx.listener(move |s, _, _, cx| {

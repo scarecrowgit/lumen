@@ -605,6 +605,9 @@ pub enum Request {
     Send { session: Option<String>, text: String, now: bool },
     /// Put the chat into plan mode and, with `text`, send it. Without a session: a new chat in plan mode.
     Plan { session: Option<String>, text: String },
+    /// `!command`: the user's own command, run in the sandbox. No turn: the model sees it with the
+    /// next message.
+    Shell { session: Option<String>, command: String },
     Stop { session: String },
     StopJob { session: String, job: u32 },
     Answer { session: String, ask: u64, answer: Answer },
@@ -669,6 +672,9 @@ pub fn ago(ms: u64) -> String {
         _ => format!("{} days ago", s / 86400),
     }
 }
+
+/// The tag of the command rows the user ran with `!`.
+pub const BY_USER: &str = "by you";
 
 /// "0.3s", "8.2s", "2:14".
 pub fn took(ms: u64) -> String {

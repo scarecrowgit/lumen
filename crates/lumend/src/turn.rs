@@ -78,8 +78,12 @@ pub fn send(core: &Arc<Core>, chat: &str, text: &str, now: bool) -> Result<()> {
                 return;
             }
             // What the agent edited in this turn before it cannot be told apart: it counts from the next.
-            core.chat(&chat, |c| c.items.push(Item::User { text: text.clone(), turn: c.turn + 1, at_ms: now_ms() }));
-            let _ = conn.interject(&text);
+            let ran = core.chat(&chat, |c| {
+                let ran = ran_before(&c.items, c.items.len());
+                c.items.push(Item::User { text: text.clone(), turn: c.turn + 1, at_ms: now_ms() });
+                ran
+            });
+            let _ = conn.interject(&(ran.unwrap_or_default() + &text));
         });
         return Ok(());
     }
@@ -93,6 +97,34 @@ pub fn send(core: &Arc<Core>, chat: &str, text: &str, now: bool) -> Result<()> {
 
 const PLAN_ON: &str = "Plan mode is on: change nothing. Read and think, then give your plan with the plan tool.";
 const PLAN_OFF: &str = "Plan mode is off: you may make changes again.";
+
+/// Ends what the user ran by hand since their last message; [`place`] looks past it.
+const RAN: &str = "\n</user_commands>\n\n";
+
+/// The commands the user ran themselves before the message in row `at`: since the last message
+/// that went out, so that going back to it gives them again.
+fn ran_before(items: &[Item], at: usize) -> String {
+    let mut out = vec![];
+    for i in (0..at.min(items.len())).rev() {
+        match &items[i] {
+            Item::User { .. } if !matches!(items.get(i + 1), Some(Item::Blocked { target, .. }) if target == NOT_SENT) => break,
+            Item::Tool { tag, target, detail, state, .. } if tag == BY_USER => {
+                let said = match detail {
+                    Detail::Text { text } => text.as_str(),
+                    _ => "",
+                };
+                let still = if *state == RunState::Running { "\n[still running]" } else { "" };
+                out.push(format!("$ {target}\n{said}{still}"));
+            }
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        return String::new();
+    }
+    out.reverse();
+    format!("<user_commands>\nThe user ran these themselves:\n{}{RAN}", out.join("\n\n"))
+}
 
 /// The chat's tools: the usual ones, and `plan` while it plans.
 fn tools_for(core: &Core, chat: &str, project: &str) -> Vec<Value> {
@@ -215,6 +247,13 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
             return Ok(());
         }
     };
+    if mine {
+        let ran = core.chat(chat, |c| {
+            let at = c.items.iter().rposition(|i| matches!(i, Item::User { turn, .. } if *turn == c.turn));
+            at.map(|at| ran_before(&c.items, at)).unwrap_or_default()
+        });
+        body.insert_str(0, &ran.unwrap_or_default());
+    }
     if let Some(told) = core.chat(chat, |c| c.told.clone()) {
         body.insert_str(0, &told);
     }
@@ -697,7 +736,8 @@ const TOLD: &str = "\n</conversation>\n\n";
 /// there or could be one of several: then it must not be guessed.
 fn place(rows: &[(bool, String)], said: &[&str], at: usize) -> Option<usize> {
     let same = |r: &(bool, String), t: &str| {
-        let sent = r.1.rsplit_once(TOLD).map_or(&r.1[..], |x| x.1).trim();
+        let sent = r.1.rsplit_once(TOLD).map_or(&r.1[..], |x| x.1);
+        let sent = sent.rsplit_once(RAN).map_or(sent, |x| x.1).trim();
         let skill = || t.strip_prefix('/').is_some_and(|s| sent.starts_with(&format!("Skill {}, ", s.split_whitespace().next().unwrap_or(""))));
         r.0 && (sent == t || sent.strip_prefix(t).is_some_and(|x| x.starts_with("\n\n<file ")) || skill())
     };
@@ -1017,6 +1057,20 @@ mod tests {
         assert_eq!(place(&h, &["one", "never sent"], 1), None);
         // "one more" is another message than "one".
         assert_eq!(place(&rows(&["> one more", "a", "> one", "b"]), &["one more", "one"], 1), Some(2));
+    }
+
+    #[test]
+    fn the_users_own_commands_go_with_the_next_message_once() {
+        let user = || Item::User { text: "u".into(), turn: 1, at_ms: 0 };
+        let ran = |line: &str| Item::Tool { id: 1, verb: "Ran".into(), target: line.into(), count: String::new(), tag: BY_USER.into(), state: RunState::Done, started_ms: 0, took_ms: 0, detail: Detail::Text { text: format!("out of {line}") }, job: None };
+        let held = Item::Blocked { target: NOT_SENT.into(), reason: String::new(), by_name: String::new(), by_path: String::new() };
+        let items = [ran("a"), user(), ran("b"), user(), held, ran("c"), user()];
+        let got = ran_before(&items, 6);
+        // "b" went with a message that was held back, so it goes again.
+        assert!(got.contains("$ b\nout of b\n\n$ c") && !got.contains("$ a") && got.ends_with(RAN), "{got}");
+        assert_eq!(ran_before(&items, 1).matches("$ ").count(), 1);
+        assert!(ran_before(&[user(), user()], 1).is_empty());
+        assert_eq!(place(&[(true, got + "next")], &["next"], 0), Some(0));
     }
 
     #[test]

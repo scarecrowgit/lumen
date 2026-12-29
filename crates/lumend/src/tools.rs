@@ -616,64 +616,10 @@ impl Call<'_> {
         Ok(res)
     }
 
-    /// Run to the end. Output goes to a file, so it is whole and can be watched.
-    fn run(&self, row: u64, mut cmd: Command, line: &str) -> Result<(Option<i32>, String), String> {
-        static NEXT: AtomicU32 = AtomicU32::new(1);
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = paths::data().join("out").join(format!("{row}.txt"));
-        let file = fs::File::create(&path).map_err(|e| e.to_string())?;
-        cmd.stdout(file.try_clone().map_err(|e| e.to_string())?).stderr(file);
-        let mut child = cmd.spawn().map_err(|e| format!("The command did not start: {e}"))?;
-        let job = Arc::new(Job { pid: child.id() as i32, out: path.clone(), line: line.into(), ended: Mutex::new(None), killed: AtomicBool::new(false) });
-        let on = self.core.chat(&self.who.chat, |c| {
-            c.live.jobs.insert(number, job.clone());
-            if let Some(Item::Tool { job, .. }) = find(&mut c.items, row) {
-                *job = Some(number);
-            }
-            c.live.stops == self.who.stops
-        });
-        // Stop came between the permission and here, and did not know of this process.
-        if on != Some(true) {
-            kill(&job);
-        }
-        let project = PathBuf::from(&self.who.project);
-        let mut planted = vec![];
-        self.reply.say_if_late(format!("Still running, job {number}. Check it with the job tool, or end your turn: the result will arrive as a new message."));
-        let mut shown = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-                Err(e) => return Err(e.to_string()),
-            }
-            planted.extend(sandbox::git_guard(&project));
-            if shown.elapsed() > Duration::from_millis(700) {
-                shown = Instant::now();
-                let tail = tail(&path, 6000);
-                self.core.chat(&self.who.chat, |c| {
-                    if let Some(i) = find(&mut c.items, row) {
-                        set_detail(i, Detail::Text { text: tail });
-                    }
-                });
-            }
-        };
-        *job.ended.lock().unwrap() = Some(status.code().unwrap_or(-1));
-        planted.extend(sandbox::git_guard(&project));
-        if !planted.is_empty() {
-            planted.dedup();
-            let text = format!("The command created {}. Git would run what it names, so Lumen moved it aside.", planted.join(", "));
-            self.core.chat(&self.who.chat, |c| c.items.push(Item::Note { text }));
-        }
-        let killed = job.killed.load(Ordering::SeqCst);
-        if killed {
-            self.core.chat(&self.who.chat, |c| {
-                if let Some(Item::Tool { state, .. }) = find(&mut c.items, row) {
-                    *state = RunState::Stopped;
-                }
-            });
-        }
-        let out = fs::read(&path).map(|b| strip_ansi(&String::from_utf8_lossy(&b))).unwrap_or_default();
-        Ok((if killed { None } else { status.code() }, out.trim_end().to_owned()))
+    fn run(&self, row: u64, cmd: Command, line: &str) -> Result<(Option<i32>, String), String> {
+        run_job(self.core, &self.who.chat, self.who.stops, &self.who.project, row, cmd, line, |number| {
+            self.reply.say_if_late(format!("Still running, job {number}. Check it with the job tool, or end your turn: the result will arrive as a new message."))
+        })
     }
 
     fn job(&self, a: &Value) -> Result<String, String> {
@@ -843,6 +789,68 @@ pub fn call(core: &Arc<Core>, who: &Caller, id: &str, name: &str, input: &Value)
         automations::fire(core, &who.project, &who.chat, "tool.failed", name, what, path);
     }
     c.reply.finish(format!("{name} {what}").trim(), r);
+}
+
+/// Run to the end, as a job of the chat. Output goes to a file, so it is whole and can be
+/// watched. `stops` is the chat's count when the command was allowed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_job(core: &Core, chat: &str, stops: u64, project: &str, row: u64, mut cmd: Command, line: &str, started: impl FnOnce(u32)) -> Result<(Option<i32>, String), String> {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = paths::data().join("out").join(format!("{row}.txt"));
+    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
+    cmd.stdout(file.try_clone().map_err(|e| e.to_string())?).stderr(file);
+    let mut child = cmd.spawn().map_err(|e| format!("The command did not start: {e}"))?;
+    let job = Arc::new(Job { pid: child.id() as i32, out: path.clone(), line: line.into(), ended: Mutex::new(None), killed: AtomicBool::new(false) });
+    let on = core.chat(chat, |c| {
+        c.live.jobs.insert(number, job.clone());
+        if let Some(Item::Tool { job, .. }) = find(&mut c.items, row) {
+            *job = Some(number);
+        }
+        c.live.stops == stops
+    });
+    // Stop came between the permission and here, and did not know of this process.
+    if on != Some(true) {
+        kill(&job);
+    }
+    let project = PathBuf::from(project);
+    let mut planted = vec![];
+    started(number);
+    let mut shown = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => return Err(e.to_string()),
+        }
+        planted.extend(sandbox::git_guard(&project));
+        if shown.elapsed() > Duration::from_millis(700) {
+            shown = Instant::now();
+            let tail = tail(&path, 6000);
+            core.chat(chat, |c| {
+                if let Some(i) = find(&mut c.items, row) {
+                    set_detail(i, Detail::Text { text: tail });
+                }
+            });
+        }
+    };
+    *job.ended.lock().unwrap() = Some(status.code().unwrap_or(-1));
+    planted.extend(sandbox::git_guard(&project));
+    if !planted.is_empty() {
+        planted.dedup();
+        let text = format!("The command created {}. Git would run what it names, so Lumen moved it aside.", planted.join(", "));
+        core.chat(chat, |c| c.items.push(Item::Note { text }));
+    }
+    let killed = job.killed.load(Ordering::SeqCst);
+    if killed {
+        core.chat(chat, |c| {
+            if let Some(Item::Tool { state, .. }) = find(&mut c.items, row) {
+                *state = RunState::Stopped;
+            }
+        });
+    }
+    let out = fs::read(&path).map(|b| strip_ansi(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    Ok((if killed { None } else { status.code() }, out.trim_end().to_owned()))
 }
 
 /// The options of a question: at most five, each with a label of its own.

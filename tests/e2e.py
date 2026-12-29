@@ -827,7 +827,27 @@ def question(l):
     turns(l, "Red\nBlue", id=s["id"]); assert said(l)[-1] == "Red\nBlue"
 
 
-SCENES = [question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def bang(l):
+    """`!command` runs at once by the user's hand, in the sandbox, and the model reads it with the next message."""
+    from gateway import Gateway, model
+    g = Gateway(list=lambda: [model("m/one", context_length=100000)]); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    l.send("set_rules", rules=[{"folder": "", "action": "command", "matches": "git push", "decision": "block"}])
+    done = lambda n: l.until("it ran", lambda s: len([i for i in s["session"]["items"] if i["item"] == "tool" and i["state"] != "running"]) == n)
+    l.send("shell", session=None, command="echo mark-$((40+2)) > out.txt; cat out.txt; ls ~/.config; curl -sI https://example.com || echo no-network")
+    done(1); s = l.state["session"]; row_ = s["items"][0]
+    assert row_["tag"] == "by you" and "mark-42" in row_["detail"]["text"] and "no-network" in row_["detail"]["text"] and (p / "out.txt").exists(), l.show()
+    assert not g.asked and s["status"] == "idle", "no turn of its own"
+    l.send("shell", session=s["id"], command="git push"); l.until("the rule blocks it", lambda s: any(i["item"] == "blocked" for i in s["session"]["items"]))
+    id = turns(l, "what did I get", id=s["id"]); last = lambda: [m for m in g.asked[-1]["messages"] if m["role"] == "user"][-1]["content"]
+    assert "mark-42" in json.dumps(last()) and "what did I get" in json.dumps(last()), last()
+    turns(l, "and now", id=id); assert "mark-42" not in json.dumps(last()), "once"
+    # Going back to the message gives the commands again, and it is still found in the history.
+    l.send("rewind", session=id, item=row(l, 0), files=False, text="again"); l.until("sent", lambda s: said(l) == ["again"] and s["session"]["status"] == "idle" and s["session"]["items"][-1]["item"] == "text")
+    assert "mark-42" in json.dumps(last()) and "and now" not in json.dumps(g.asked[-1]["messages"]), last()
+
+
+SCENES = [(bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):
