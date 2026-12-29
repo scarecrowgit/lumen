@@ -626,6 +626,33 @@ def slash(s):
     s.type("after"); assert field(s) == "after", "the field does not get the keys back"
 
 
+def clip_picture(s):
+    """A small PNG, put into the clipboard. → its bytes."""
+    def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    rows = b"".join(b"\0" + bytes((x + y) * 3 % 256 for x in range(64 * 3)) for y in range(48))
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 48, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    (s.base / "clip.png").write_bytes(data)
+    subprocess.run(["wl-copy", "--type", "image/png"], stdin=(s.base / "clip.png").open("rb"), env=s.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(0.3)
+    return data
+
+
+def joined(s):
+    """Where the parts meet: a picture in the queue and back with Up, Escape closing a side question before it stops, plan mode by key."""
+    s.ready(mode="work-in-folder")
+    s.send("send", session=None, text="Run something slow", now=False); s.chat("working"); s.click(100, 322); time.sleep(0.5); s.click(700, 830)
+    clip_picture(s); s.key("v", "ctrl"); time.sleep(0.5); s.type("with it"); s.key("Return"); s.until("queued", lambda x: len(x["session"]["queue"]) == 1); time.sleep(0.4); s.shot("j-queued")
+    s.key("Up"); s.until("taken back", lambda x: not x["session"]["queue"]); time.sleep(0.5); s.shot("j-back")
+    s.key("Return"); s.until("queued again", lambda x: len(x["session"]["queue"]) == 1 and "[image: " in x["session"]["queue"][0])
+    s.type("/btw hello there"); s.key("Return"); s.until("aside", lambda x: x["session"]["side"] and x["session"]["side"]["done"]); time.sleep(0.4); s.shot("j-side")
+    s.key("Escape"); s.until("closed first", lambda x: not x["session"]["side"]); assert sess(s)["status"] == "working", "Escape stopped the turn too"
+    s.key("Escape"); s.until("then stopped", quiet); time.sleep(0.6); s.shot("j-stopped"); assert field(s) == "with it", paste(s)
+    s.key("a", "ctrl"); s.key("BackSpace")
+    s.key("Tab", "shift"); s.until("on its own", lambda x: x["session"]["mode"] == "run-on-its-own"); s.key("Tab", "shift"); s.until("plan", lambda x: x["session"]["mode"] == "plan")
+    s.type("/help"); s.key("Return"); time.sleep(0.5); s.shot("j-help"); s.mouse.move(700, 500)
+    for _ in range(12): s.mouse.wheel(300); time.sleep(0.05)
+    time.sleep(0.4); s.shot("j-help-end")
+
+
 def picture(s):
     """A pasted picture: previewed, removed, sent, shown, and back with its message."""
     s.ready(); s.click(700, 830)
@@ -653,7 +680,7 @@ def commented(s):
     got = users(s)[1]; assert got.startswith("Look again\n\nComments on the changes:\n- app/") and got.endswith(": why here?"), got
 
 
-FLOWS |= {"chat_menu": (chat_menu, {}), "keys": (keys, {}), "slash": (slash, {}), "picture": (picture, {}), "commented": (commented, {})}
+FLOWS |= {"chat_menu": (chat_menu, {}), "keys": (keys, {}), "slash": (slash, {}), "picture": (picture, {}), "commented": (commented, {}), "joined": (joined, {})}
 
 
 def play(name):
