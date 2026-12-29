@@ -1,0 +1,68 @@
+//! The `/` commands of the window itself. A command is a row in [`COMMANDS`] and an arm in
+//! [`Shell::own_command`]; what it does lives with its feature.
+
+use gpui::{Context, Window};
+use lumen_proto::*;
+
+use crate::shell::{Panel, Shell};
+
+pub struct Command {
+    pub name: &'static str,
+    /// What may follow the name, as the menu shows it. Empty: nothing, and `/name words` is an
+    /// ordinary message.
+    pub args: &'static str,
+    pub about: &'static str,
+}
+
+const fn c(name: &'static str, args: &'static str, about: &'static str) -> Command {
+    Command { name, args, about }
+}
+
+pub const COMMANDS: &[Command] = &[
+    c("/compact", "", "Shorten the chat, keep the originals"),
+    c("/branch", "", "Start a new chat with this history"),
+    c("/rewind", "", "Take back your last message"),
+    c("/context", "", "See what the model sees"),
+    c("/changes", "", "See the files changed in this chat"),
+    c("/new", "", "Start a new chat"),
+];
+
+/// "/goal all tests pass" → the command and "all tests pass". `None`: a message or a skill.
+pub fn parse(text: &str) -> Option<(&'static Command, &str)> {
+    let text = text.trim();
+    let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    COMMANDS.iter().find(|c| c.name == name && (args.is_empty() || !c.args.is_empty())).map(|c| (c, args.trim()))
+}
+
+impl Shell {
+    pub fn own_command(&mut self, name: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = args;
+        let session = self.session_id();
+        match name {
+            "/compact" if !session.is_empty() => self.send(Request::Compact { session }),
+            "/branch" if !session.is_empty() => self.send(Request::Branch { session, item: None }),
+            "/rewind" if !session.is_empty() => {
+                let last = self.session().and_then(|s| s.items.iter().rposition(|i| matches!(i, Item::User { .. })));
+                if let Some(n) = last {
+                    self.rewind(n, None, window, cx);
+                }
+            }
+            "/context" => self.panel = Panel::Context,
+            "/changes" => self.panel = Panel::Changes,
+            "/new" => self.open_chat("", window, cx),
+            _ => self.error = "There is nothing in this chat yet.".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_without_arguments_is_only_the_bare_word() {
+        assert_eq!(parse(" /new ").map(|(c, a)| (c.name, a)), Some(("/new", "")));
+        assert!(parse("/new york is a city").is_none());
+        assert!(parse("/no-such").is_none());
+    }
+}

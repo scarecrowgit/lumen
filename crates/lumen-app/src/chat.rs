@@ -7,6 +7,7 @@ use gpui::{
 use lumen_proto::*;
 use lumen_ui::*;
 
+use crate::commands::{self, COMMANDS};
 use crate::shell::{Menu, Page, Panel, Shell, bar, bar_title, wrap_code};
 
 /// A row of the `/` or `@` menu.
@@ -15,15 +16,6 @@ struct Pick {
     about: String,
     group: &'static str,
 }
-
-const COMMANDS: [(&str, &str); 6] = [
-    ("/compact", "Shorten the chat, keep the originals"),
-    ("/branch", "Start a new chat with this history"),
-    ("/rewind", "Take back your last message"),
-    ("/context", "See what the model sees"),
-    ("/changes", "See the files changed in this chat"),
-    ("/new", "Start a new chat"),
-];
 
 fn quiet_row(i: &Item) -> bool {
     matches!(i, Item::Tool { .. } | Item::Automation { .. } | Item::Blocked { .. })
@@ -107,7 +99,7 @@ impl Shell {
                 about: i.first.clone(),
                 group: "Skills",
             });
-            let own = COMMANDS.iter().map(|(n, a)| Pick { name: n.to_string(), about: a.to_string(), group: "Commands" });
+            let own = COMMANDS.iter().map(|c| Pick { name: c.name.into(), about: if c.args.is_empty() { c.about.into() } else { format!("{} · {}", c.args, c.about) }, group: "Commands" });
             let q = text[1..].to_lowercase();
             return skills.chain(own).filter(|p| p.name.to_lowercase().contains(&q)).take(12).collect();
         }
@@ -164,12 +156,15 @@ impl Shell {
     fn pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.picks(cx).into_iter().nth(i) else { return };
         let text = self.composer.read(cx).text().to_owned();
-        let new = if p.group == "Commands" {
+        // One that needs words after it waits for them in the field.
+        let new = if commands::parse(&p.name).is_some_and(|(c, _)| c.args.starts_with('<')) {
+            format!("{} ", p.name)
+        } else if p.group == "Commands" {
             self.composer.update(cx, |c, cx| {
                 c.menu = false;
                 c.set_text("", cx)
             });
-            return self.own_command(&p.name, window, cx);
+            return self.own_command(&p.name, "", window, cx);
         } else if p.group == "Skills" {
             format!("{} ", p.name)
         } else {
@@ -182,32 +177,14 @@ impl Shell {
         });
     }
 
-    fn own_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.session_id();
-        match name {
-            "/compact" if !session.is_empty() => self.send(Request::Compact { session }),
-            "/branch" if !session.is_empty() => self.send(Request::Branch { session, item: None }),
-            "/rewind" if !session.is_empty() => {
-                let last = self.session().and_then(|s| s.items.iter().rposition(|i| matches!(i, Item::User { .. })));
-                if let Some(n) = last {
-                    self.rewind(n, None, window, cx);
-                }
-            }
-            "/context" => self.panel = Panel::Context,
-            "/changes" => self.panel = Panel::Changes,
-            "/new" => self.open_chat("", window, cx),
-            _ => self.error = "There is nothing in this chat yet.".into(),
-        }
-    }
-
     fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text().trim().to_owned();
         if text.is_empty() {
             return;
         }
-        if COMMANDS.iter().any(|c| c.0 == text) {
+        if let Some((c, args)) = commands::parse(&text) {
             self.composer.update(cx, |c, cx| c.set_text("", cx));
-            return self.own_command(&text, window, cx);
+            return self.own_command(c.name, args, window, cx);
         }
         if self.s.connection.models.is_empty() {
             self.error = "No model is connected. Open Settings and connect one.".into();

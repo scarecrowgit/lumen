@@ -4,6 +4,7 @@
 mod automation;
 mod chat;
 mod cli;
+mod commands;
 mod dialogs;
 mod extensions;
 mod first_run;
