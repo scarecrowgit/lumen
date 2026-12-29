@@ -234,7 +234,7 @@ impl Shell {
 
     fn submit(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).text().trim().to_owned();
-        if text.is_empty() && self.attached.is_empty() {
+        if text.is_empty() && self.attached.is_empty() && !self.has_comments() {
             return;
         }
         if let Some((c, args)) = commands::parse(&text) {
@@ -255,6 +255,7 @@ impl Shell {
         }
         self.composer.update(cx, |c, cx| c.set_text("", cx));
         self.list.scroll_to_end();
+        let text = self.with_comments(text);
         if let Some(r) = self.message(self.some_session(), text, now) {
             self.send(r);
         }
@@ -627,6 +628,7 @@ impl Shell {
             .min_w_0()
             .h_full()
             .child(header)
+            .children(self.find_bar(cx))
             .child(thread)
             .child(div().flex_none().flex().justify_center().px(px(32.)).pb(px(20.)).child(self.write_box(&s, quiet, window, cx)));
         // The panel slides: while it closes, what was in it stays until it is out of sight.
@@ -660,7 +662,7 @@ impl Shell {
 
     fn write_box(&mut self, s: &SessionView, quiet: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.absorb(cx);
-        let draft = !self.composer.read(cx).text().trim().is_empty() || !self.attached.is_empty();
+        let draft = !self.composer.read(cx).text().trim().is_empty() || !self.attached.is_empty() || self.has_comments();
         let shell = self.composer.read(cx).text().trim_start().starts_with('!');
         let working = s.status == Status::Working;
         let asking = s.status == Status::Waiting;
@@ -687,6 +689,10 @@ impl Shell {
         if let Some(side) = &s.side {
             any = true;
             above = above.child(self.side_card(side.clone(), cx));
+        }
+        if let Some(c) = self.comment_chips(cx) {
+            any = true;
+            above = above.child(c);
         }
         if let Some(p) = self.previews(cx) {
             any = true;

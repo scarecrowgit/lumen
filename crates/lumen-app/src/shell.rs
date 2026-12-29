@@ -18,7 +18,7 @@ use lumen_ui::*;
 
 use crate::{automation::AutomationPage, first_run::FirstRun};
 
-actions!(lumen, [CommandMenu, NewChat, Quit, Dismiss, Next, Prev, Earlier, Models]);
+actions!(lumen, [CommandMenu, NewChat, Quit, Dismiss, Next, Prev, Earlier, Models, FindHere]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -107,6 +107,9 @@ pub struct Shell {
     pub recall_wait: Option<crate::history::Wait>,
     /// Pictures for the next message.
     pub attached: Vec<std::sync::Arc<gpui::Image>>,
+    /// Words about lines of the changes, for the next message, and the line being written about.
+    pub comments: Vec<crate::comments::Comment>,
+    pub commenting: Option<crate::comments::Commenting>,
     pub checks: Vec<Check>,
     /// Words about something that was done, above the message field.
     pub notice: String,
@@ -119,6 +122,7 @@ pub struct Shell {
     /// (chat, row) to scroll to once the chat is there, and the row that was found.
     pub jump: Option<(String, usize)>,
     pub lit: Option<usize>,
+    pub finding: Option<crate::find::Finding>,
     pub command_at: usize,
     pub command_scroll: gpui::ScrollHandle,
     /// The keyboard stays here while the trust dialog is open.
@@ -242,6 +246,8 @@ impl Shell {
             recall: None,
             recall_wait: None,
             attached: vec![],
+            comments: vec![],
+            commenting: None,
             checks: vec![],
             notice: String::new(),
             earlier: vec![],
@@ -250,6 +256,7 @@ impl Shell {
             found: Default::default(),
             jump: None,
             lit: None,
+            finding: None,
             command_at: 0,
             command_scroll: Default::default(),
             dialog: cx.focus_handle(),
@@ -363,6 +370,9 @@ impl Shell {
                 let old = std::mem::replace(&mut self.s, *state);
                 self.sync_list(&old);
                 self.after_state(cx);
+                if old.session.as_ref().map(|s| &s.items) != self.s.session.as_ref().map(|s| &s.items) {
+                    self.look(false, cx);
+                }
                 self.reveal(cx);
             }
         }
@@ -643,6 +653,9 @@ impl Shell {
     fn earlier_menu(&mut self, _: &Earlier, _: &mut Window, cx: &mut Context<Self>) {
         self.search_earlier(cx);
     }
+    fn find_action(&mut self, _: &FindHere, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_here(window, cx);
+    }
     fn pick_model(&mut self, _: &Models, window: &mut Window, cx: &mut Context<Self>) {
         if self.page == Page::Chat && self.command.is_none() && self.trust_wanted().is_none() {
             self.toggle_models(window, cx);
@@ -652,9 +665,11 @@ impl Shell {
     /// `false`: there was nothing to do at all.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         let mut done = true;
-        if self.deleting.take().is_some() || self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
+        if self.deleting.take().is_some() || self.commenting.take().is_some() || self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
         } else if !self.error.is_empty() {
             self.error.clear();
+        } else if self.page == Page::Chat && self.finding.take().is_some() {
+            self.lit = None;
         } else if matches!(self.page, Page::Help | Page::Status) {
             self.page = Page::Chat;
         } else if self.page == Page::Chat && self.panel != Panel::None {
@@ -761,6 +776,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::earlier_menu))
             .on_action(cx.listener(Self::pick_model))
+            .on_action(cx.listener(Self::find_action))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::save))
             .capture_any_mouse_down(cx.listener(|s, _, _, _| s.pressed_shut = None))

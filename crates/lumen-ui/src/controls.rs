@@ -234,6 +234,11 @@ pub struct CodeLine {
 /// A diff: four greys, colour only on the 2 px bar. `quiet` takes the colour away too, for
 /// when the Context panel owns it.
 pub fn code(id: impl Into<ElementId>, lines: impl IntoIterator<Item = CodeLine>, quiet: bool) -> Stateful<Div> {
+    code_box(id).children(lines.into_iter().map(|l| code_line(l, quiet)))
+}
+
+/// The frame of a diff, for one that puts its own rows in.
+pub fn code_box(id: impl Into<ElementId>) -> Stateful<Div> {
     col()
         .id(id)
         .border_1()
@@ -244,22 +249,23 @@ pub fn code(id: impl Into<ElementId>, lines: impl IntoIterator<Item = CodeLine>,
         .font_family(MONO)
         .sized(12.5, 20.)
         .overflow_x_scroll()
-        .children(lines.into_iter().map(|l| {
-            let (bar, text) = match (l.sign, quiet) {
-                ('+', false) => (Some(spectrum(2)), ink_strong()),
-                ('-', false) => (Some(spectrum(4)), ink_subtle()),
-                ('+', true) => (Some(ink_strong()), ink_strong()),
-                ('-', true) => (Some(line_3()), ink_subtle()),
-                _ => (None, ink_code()),
-            };
-            div()
-                .flex()
-                .flex_none()
-                .min_h(px(20.))
-                .whitespace_nowrap()
-                .child(div().flex_none().w(px(2.)).when_some(bar, |d, c| d.bg(c)))
-                .child(div().flex_none().w(px(42.)).pr(px(12.)).text_right().subtle().child(l.n.to_string()))
-                .child(div().flex_none().w(px(18.)).muted().child(if l.sign == '-' { "−".to_owned() } else { l.sign.to_string() }))
-                .child(div().flex_none().pr(px(14.)).text_color(text).child(select::text(if l.text.is_empty() { " ".into() } else { l.text })))
-        }))
+}
+
+pub fn code_line(l: CodeLine, quiet: bool) -> Div {
+    let (bar, text) = match (l.sign, quiet) {
+        ('+', false) => (Some(spectrum(2)), ink_strong()),
+        ('-', false) => (Some(spectrum(4)), ink_subtle()),
+        ('+', true) => (Some(ink_strong()), ink_strong()),
+        ('-', true) => (Some(line_3()), ink_subtle()),
+        _ => (None, ink_code()),
+    };
+    div()
+        .flex()
+        .flex_none()
+        .min_h(px(20.))
+        .whitespace_nowrap()
+        .child(div().flex_none().w(px(2.)).when_some(bar, |d, c| d.bg(c)))
+        .child(div().flex_none().w(px(42.)).pr(px(12.)).text_right().subtle().child(l.n.to_string()))
+        .child(div().flex_none().w(px(18.)).muted().child(if l.sign == '-' { "−".to_owned() } else { l.sign.to_string() }))
+        .child(div().flex_none().pr(px(14.)).text_color(text).child(select::text(if l.text.is_empty() { " ".into() } else { l.text })))
 }

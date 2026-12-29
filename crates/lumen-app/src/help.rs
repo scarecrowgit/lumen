@@ -21,6 +21,8 @@ const KEYS: &[(&str, &str)] = &[
     ("Esc", "Close what is on top, then stop the turn"),
     ("Esc Esc", "Rewind, from an empty field"),
     ("Ctrl+K", "Search chats, run an action, open a folder"),
+    ("Ctrl+F", "Find in this chat; Enter and Shift+Enter move"),
+    ("Ctrl+V", "Paste text or a picture; pictures can be dropped too"),
     ("Ctrl+N", "New chat"),
     ("Ctrl+Q", "Close the window"),
 ];

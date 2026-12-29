@@ -8,6 +8,7 @@ mod chat;
 mod chats;
 mod cli;
 mod commands;
+mod comments;
 mod dialogs;
 mod extensions;
 mod find;
@@ -61,6 +62,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("ctrl-k", shell::CommandMenu, None),
             KeyBinding::new("ctrl-r", shell::Earlier, Some("Lumen")),
+            KeyBinding::new("ctrl-f", shell::FindHere, Some("Lumen")),
             KeyBinding::new("alt-p", shell::Models, Some("Lumen")),
             KeyBinding::new("ctrl-n", shell::NewChat, None),
             KeyBinding::new("ctrl-q", shell::Quit, None),

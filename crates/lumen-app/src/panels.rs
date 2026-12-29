@@ -4,7 +4,7 @@ use gpui::{Context, InteractiveElement, IntoElement, ParentElement, StatefulInte
 use lumen_proto::*;
 use lumen_ui::*;
 
-use crate::shell::{Menu, Panel, Shell, bar, bar_title, wrap_code};
+use crate::shell::{Menu, Panel, Shell, bar, bar_title};
 
 const ROW: f32 = 56.;
 const ITEM: f32 = 54.;
@@ -218,7 +218,7 @@ impl Shell {
                             .into_any_element()
                     }),
                 )
-                .child(code("change-diff", wrap_code(&c.diff), false).flex_none());
+                .child(self.commented_diff(&s.id, &c.path, &c.diff, cx));
         } else {
             body = body.child(div().pt(px(12.)).muted().child(select::text("No changed files in this chat.")));
         }
