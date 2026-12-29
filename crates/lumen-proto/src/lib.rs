@@ -718,6 +718,9 @@ pub enum Request {
     UndoFile { session: String, path: String },
     UndoTurn { session: String },
     ManageChat { session: String, change: ChatChange },
+    /// An empty chat in the client's folder, to be set up before its first message. What is
+    /// `None` is as for any new chat.
+    NewChat { mode: Option<Mode>, model: Option<String>, effort: Option<String> },
     /// [`Request::Send`] with pictures, each in base64.
     SendImages { session: Option<String>, text: String, now: bool, images: Vec<String> },
     /// Look for words in all chats. Answered with [`Frame::Found`] to the one who asked.

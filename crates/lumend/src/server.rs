@@ -354,6 +354,15 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
         }
         Request::UndoFile { session, path } => core.undo(&session, Some(&path)),
         Request::UndoTurn { session } => core.undo(&session, None),
+        Request::NewChat { mode, model, effort } => {
+            let project = view.lock().unwrap().project.clone();
+            if project.is_empty() {
+                bail!("Pick a folder first");
+            }
+            let id = manage::new_chat(core, project, mode, model, effort);
+            view.lock().unwrap().chat = id;
+            Ok(())
+        }
         // Answered before it gets here.
         Request::Search { .. } | Request::History { .. } | Request::Status | Request::Export { .. } => Ok(()),
         Request::ManageChat { session, change } => manage::change(core, &session, change),

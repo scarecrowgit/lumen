@@ -985,7 +985,7 @@ def suggestion(l):
 
 
 SCENES = [suggestion, unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
-SCENES += [chats, search, export, (pictures, {"REAL": "1"})]
+SCENES += [chats, search, export, (pictures, {"REAL": "1"}), (terminal, {"REAL": "1"})]
 def meta(l, id): return next((c for c in l.state["sessions"] if c["id"] == id), None)
 
 
@@ -1084,6 +1084,30 @@ def pictures(l):
     l.send("branch", session=id); l.until("a branch", lambda s: s["session"]["id"] not in ("", id)); other = l.state["session"]["id"]
     l.send("manage_chat", session=id, change={"do": "delete"}); l.until("gone", lambda s: not meta(l, id))
     assert not (l.home / "data/images" / id).exists() and len(list((l.home / "data/images" / other).iterdir())) == 2 and (p / "shot.png").exists()
+
+
+def terminal(l):
+    """`lumen run`: piped text, a chat carried on by name or as the latest, its own model and effort; `lumen chats`."""
+    from gateway import Gateway
+    g = Gateway(); p = l.home / "plain"; p.mkdir(parents=True)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"]); l.send("finish_first_run", mode="ask-first")
+    def run(*args, stdin=None, code=0):
+        r = subprocess.run([str(Path(BIN).resolve().with_name("lumen")), *args], cwd=p, env=l.env, capture_output=True, text=True, timeout=40, **({"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}))
+        assert r.returncode == code, (args, r.returncode, r.stdout, r.stderr); return r
+    got = lambda: "\n".join(str(m["content"]) for m in g.asked[-1]["messages"])
+    a = json.loads(run("run", "--model", "claude/claude-fable-5-2", "--effort", "low", "--output-format", "json", "review this", stdin="the piped diff\n").stdout)
+    assert a["type"] == "result" and not a["is_error"] and a["result"] == "claude/claude-fable-5-2 at low effort" and a["session_id"], a
+    assert "review this\n\nthe piped diff" in got()
+    l.until("the default is as it was", lambda s: s["connection"]["model"] == "cc/claude-opus-5-6" and s["connection"]["effort"] == "")
+    assert run("run", "--continue", "and more").stdout.strip() == "claude/claude-fable-5-2 at low effort" and "the piped diff" in got() and "and more" in got()
+    assert run("run", "second chat").stdout.strip() == "cc/claude-opus-5-6 at its own effort"
+    for by in (a["session_id"], "review this", "REVIEW"):
+        assert "fable" in run("run", "--resume", by, "once more").stdout, by
+    out = run("chats").stdout.splitlines(); assert len(out) == 2 and any(a["session_id"] in x and "review this" in x for x in out), out
+    assert "no chat" in run("run", "--resume", "nothing like it", "x", code=1).stderr
+    assert "no model" in run("run", "--model", "nope", "x", code=1).stderr and "effort" in run("run", "--effort", "huge", "x", code=1).stderr
+    assert "text or json" in run("run", "--output-format", "xml", "x", code=1).stderr
+    assert len(run("chats").stdout.splitlines()) == 2
 
 
 

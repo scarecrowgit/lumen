@@ -12,7 +12,7 @@ use lumen_proto::*;
 use crate::{
     core::{Chat, Core},
     engine::Conn,
-    tools,
+    tools, turn,
 };
 
 pub fn change(core: &Arc<Core>, chat: &str, change: ChatChange) -> Result<()> {
@@ -34,6 +34,21 @@ pub fn change(core: &Arc<Core>, chat: &str, change: ChatChange) -> Result<()> {
         ChatChange::Archive { on } => edit(core, chat, |c| c.archived = on),
         ChatChange::Delete => delete(core, chat),
     }
+}
+
+/// An empty chat with its own mode, model and effort; the defaults are left as they are.
+pub fn new_chat(core: &Core, project: String, mode: Option<Mode>, model: Option<String>, effort: Option<String>) -> String {
+    let mode = mode.unwrap_or_else(|| core.st.lock().unwrap().set.default_mode);
+    let id = turn::create(core, turn::New { project, title: String::new(), mode, from_auto: false, on_permission: String::new() });
+    core.with(|st| {
+        let Some(c) = st.chats.get(&id) else { return };
+        let model = model.unwrap_or_else(|| c.model.clone());
+        let effort = st.fit(&model, &effort.unwrap_or_else(|| c.effort.clone()));
+        if let Some(c) = st.chats.get_mut(&id) {
+            (c.model, c.effort) = (model, effort);
+        }
+    });
+    id
 }
 
 /// Something is said in an archived chat: it is wanted again.

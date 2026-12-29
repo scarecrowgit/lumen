@@ -19,7 +19,8 @@ nix-build
 ```
 lumen --demo      # учебный проект и сценарная модель, ключ не нужен
 lumen             # по-настоящему: спросит адрес, ключ и папку
-lumen run "…"     # один запрос из терминала (--mode, --json)
+lumen run "…"     # один запрос из терминала (--continue, --resume, --model, --effort, --mode, --output-format, --json); читает и stdin
+lumen chats       # список чатов этой папки (--all — всех)
 lumen doctor      # проверит jcode, песочницу и модель
 lumen stop        # остановит фоновый процесс
 ```
