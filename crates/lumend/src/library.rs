@@ -85,6 +85,14 @@ pub fn front(text: &str) -> (BTreeMap<String, Vec<String>>, &str) {
     (out, body)
 }
 
+/// One value of the front matter as it is written: `[file] [format]` is not a list.
+fn raw(text: &str, key: &str) -> String {
+    let head = text.strip_prefix("---\n").and_then(|r| r.split_once("\n---")).map_or("", |x| x.0);
+    let line = head.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':'));
+    let v = line.unwrap_or("").trim();
+    v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).or_else(|| v.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))).unwrap_or(v).to_owned()
+}
+
 fn first_line(body: &str) -> String {
     body.lines().map(|l| l.trim_start_matches(['#', '-', '*', ' '])).find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(140).collect()
 }
@@ -125,6 +133,20 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     v.sort();
     v
+}
+
+/// `*.md` below `dir`, as (file, "sub:name").
+fn md_tree(dir: &Path, under: &str, depth: usize, out: &mut Vec<(PathBuf, String)>) {
+    for p in sorted(dir) {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if depth > 0 && !p.is_symlink() {
+                md_tree(&p, &format!("{under}{name}:"), depth - 1, out);
+            }
+        } else if let Some(n) = name.strip_suffix(".md") {
+            out.push((p, format!("{under}{n}")));
+        }
+    }
 }
 
 fn with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
@@ -203,44 +225,62 @@ impl Loader<'_> {
             if !path.exists() {
                 continue;
             }
-            let key = path.display().to_string();
             let name = format!("{prefix}{}", d.file_name().unwrap_or_default().to_string_lossy());
-            let mut it = LibItem {
-                place,
-                skill: true,
-                path: key.clone(),
-                on: enabled && self.on(&key),
-                last_used_ms: self.used.get(&key).copied().unwrap_or(0),
-                ..Default::default()
-            };
-            match read_fenced(&path, self.fence(&path).as_deref()) {
-                Ok(text) => {
-                    let (f, body) = front(&text);
-                    let one = |k: &str| f.get(k).and_then(|v| v.first()).cloned();
-                    it.name = match one("name") {
-                        Some(n) => format!("{prefix}{n}"),
-                        None => name,
-                    };
-                    it.first = one("description").unwrap_or_else(|| first_line(body));
-                    it.tokens = tokens(body);
-                    it.active = it.on;
-                    it.body = Some(text);
-                }
-                Err(e) => {
-                    it.name = name;
-                    it.note = "This file can't be read.".into();
-                    it.error = e.to_string();
-                }
-            }
-            // The first folder in the search order wins; the rest stay visible with a note.
-            if let Some(win) = self.lib.items.iter_mut().find(|x| x.skill && x.name == it.name) {
-                let whose = |p| if p == Place::Personal { "a personal skill" } else { "a project skill" };
-                win.note = format!("Same name as {}. This one is used.", whose(it.place));
-                it.active = false;
-                it.note = format!("Not used here. {} has this name.", if win.place == Place::Personal { "A personal skill" } else { "A project skill" });
-            }
-            self.lib.items.push(it);
+            self.skill(path, place, prefix, name, false, enabled);
         }
+    }
+
+    /// The older form of a skill: one file, called only by the user. `sub/x.md` is `/sub:x`.
+    fn commands(&mut self, dir: &Path, place: Place, prefix: &str, enabled: bool) {
+        let mut files = vec![];
+        md_tree(dir, "", 3, &mut files);
+        for (path, name) in files {
+            self.skill(path, place, prefix, format!("{prefix}{name}"), true, enabled);
+        }
+    }
+
+    fn skill(&mut self, path: PathBuf, place: Place, prefix: &str, name: String, command: bool, enabled: bool) {
+        let key = path.display().to_string();
+        let mut it = LibItem {
+            place,
+            skill: true,
+            command,
+            by_user_only: command,
+            path: key.clone(),
+            on: enabled && self.on(&key),
+            last_used_ms: self.used.get(&key).copied().unwrap_or(0),
+            ..Default::default()
+        };
+        match read_fenced(&path, self.fence(&path).as_deref()) {
+            Ok(text) => {
+                let (f, body) = front(&text);
+                let one = |k: &str| f.get(k).and_then(|v| v.first()).cloned();
+                it.name = match one("name").filter(|_| !command) {
+                    Some(n) => format!("{prefix}{n}"),
+                    None => name,
+                };
+                it.first = one("description").unwrap_or_else(|| first_line(body));
+                it.hint = raw(&text, "argument-hint");
+                it.by_user_only |= one("disable-model-invocation").is_some_and(|v| v == "true");
+                it.by_model_only = one("user-invocable").is_some_and(|v| v == "false");
+                it.tokens = tokens(body);
+                it.active = it.on;
+                it.body = Some(text);
+            }
+            Err(e) => {
+                it.name = name;
+                it.note = "This file can't be read.".into();
+                it.error = e.to_string();
+            }
+        }
+        // The first folder in the search order wins; the rest stay visible with a note.
+        if let Some(win) = self.lib.items.iter_mut().find(|x| x.skill && x.name == it.name) {
+            let whose = |p| if p == Place::Personal { "a personal skill" } else { "a project skill" };
+            win.note = format!("Same name as {}. This one is used.", whose(it.place));
+            it.active = false;
+            it.note = format!("Not used here. {} has this name.", if win.place == Place::Personal { "A personal skill" } else { "A project skill" });
+        }
+        self.lib.items.push(it);
     }
 
     fn automations(&mut self, dir: &Path, place: Place, trusted: bool) {
@@ -340,10 +380,12 @@ impl Loader<'_> {
             self.instruction(&p, Place::Extension, &prefix, None, v.on);
         }
         self.skills(&dir.join("skills"), Place::Extension, &prefix, v.on);
+        self.commands(&dir.join("commands"), Place::Extension, &prefix, v.on);
         self.automations(&dir.join("automations"), Place::Extension, live);
         self.servers(&dir.join("mcp.json"), &prefix, live);
         for i in &self.lib.items[from.0..] {
-            parts.push(part(self, i.name.trim_start_matches(&prefix).into(), i.first.clone(), if i.skill { "Skill" } else { "Instruction" }, i.path.clone()));
+            let kind = if i.command { "Command" } else if i.skill { "Skill" } else { "Instruction" };
+            parts.push(part(self, i.name.trim_start_matches(&prefix).into(), i.first.clone(), kind, i.path.clone()));
         }
         for a in &self.lib.autos[from.1..] {
             if let Ok(p) = Automation::parse(&a.text) {
@@ -366,6 +408,7 @@ impl Loader<'_> {
         v.adds = [
             count("Instruction", "instruction", "instructions"),
             count("Skill", "skill", "skills"),
+            count("Command", "command", "commands"),
             count("Automation", "automation", "automations"),
             count("MCP server", "server", "servers"),
         ]
@@ -400,20 +443,20 @@ fn print_of(p: &Path) -> String {
     }
 }
 
-/// Files of a folder that can run something, with their text. This is what trust is tied to.
-pub fn runnable_files(dir: &Path) -> BTreeMap<String, String> {
-    fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, String>, depth: usize) {
-        for p in sorted(dir) {
-            if p.is_dir() {
-                if depth > 0 {
-                    walk(&p, base, out, depth - 1);
-                }
-            } else {
-                let rel = p.strip_prefix(base).unwrap_or(&p).display().to_string();
-                out.insert(rel, print_of(&p));
+fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, String>, depth: usize) {
+    for p in sorted(dir) {
+        if p.is_dir() {
+            if depth > 0 {
+                walk(&p, base, out, depth - 1);
             }
+        } else {
+            let rel = p.strip_prefix(base).unwrap_or(&p).display().to_string();
+            out.insert(rel, print_of(&p));
         }
     }
+}
+/// Files of a folder that can run something, with their text. This is what trust is tied to.
+pub fn runnable_files(dir: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     walk(&dir.join("automations"), dir, &mut out, 4);
     for f in ["mcp.json", "extension.toml"] {
@@ -424,12 +467,25 @@ pub fn runnable_files(dir: &Path) -> BTreeMap<String, String> {
     // Code an extension ships (a server, helper scripts) can sit anywhere in its folder.
     if dir.join("extension.toml").exists() {
         walk(dir, dir, &mut out, 4);
-        out.retain(|k, _| !(k.ends_with(".md") && (k.starts_with("rules/") || k.starts_with("skills/"))));
+        out.retain(|k, t| !(k.ends_with(".md") && (k.starts_with("rules/") || k.starts_with("skills/") || k.starts_with("commands/")) && crate::invoke::commands_in(t).is_empty()));
         let harmless = out.len() == 1;
         if harmless {
             out.clear();
         }
     }
+    out
+}
+
+/// Skill and command files of a project with !`command` lines, as (file, is a skill).
+fn injecting(project: &Path) -> Vec<(PathBuf, bool)> {
+    let mut out = vec![];
+    for d in [".lumen", ".claude"] {
+        out.extend(sorted(&project.join(d).join("skills")).into_iter().map(|p| (p.join("SKILL.md"), true)));
+        let mut md = vec![];
+        md_tree(&project.join(d).join("commands"), "", 3, &mut md);
+        out.extend(md.into_iter().map(|(p, _)| (p, false)));
+    }
+    out.retain(|(p, _)| read_fenced(p, Some(project)).is_ok_and(|t| !crate::invoke::commands_in(&t).is_empty()));
     out
 }
 
@@ -450,6 +506,25 @@ pub fn project_files(project: &Path) -> BTreeMap<String, String> {
         for s in v["mcpServers"].as_object().into_iter().flat_map(|m| m.values()) {
             for a in s["args"].as_array().into_iter().flatten().chain([&s["command"]]) {
                 named(f.parent().unwrap(), a.as_str().unwrap_or(""), project, &mut out);
+            }
+        }
+    }
+    // Skills and commands that run a command when they are called, with the files beside them.
+    for (file, skill) in injecting(project) {
+        let mut add = |p: &Path| {
+            let rel = p.strip_prefix(project).unwrap_or(p).display().to_string();
+            out.insert(rel, print_of(p));
+        };
+        add(&file);
+        if skill {
+            let dir = file.parent().unwrap_or(project);
+            let mut beside = BTreeMap::new();
+            walk(dir, project, &mut beside, 3);
+            out.extend(beside);
+        }
+        for (_, line) in crate::invoke::commands_in(&fs::read_to_string(&file).unwrap_or_default()) {
+            for w in line.split_whitespace() {
+                named(project, w, project, &mut out);
             }
         }
     }
@@ -529,6 +604,15 @@ pub fn load(project: Option<&Path>, trusted: bool, set: &Settings, used: &BTreeM
     for d in [cfg.join("skills"), claude.join("skills")] {
         l.skills(&d, Place::Personal, "", true);
     }
+    // Commands come after every skill: a skill of the same name wins.
+    if let Some(p) = project {
+        for d in [p.join(".lumen/commands"), p.join(".claude/commands")] {
+            l.commands(&d, Place::Project, "", true);
+        }
+    }
+    for d in [cfg.join("commands"), claude.join("commands")] {
+        l.commands(&d, Place::Personal, "", true);
+    }
     l.automations(&cfg.join("automations"), Place::Personal, true);
     l.servers(&cfg.join("mcp.json"), "", true);
     if let Some(p) = project {
@@ -594,6 +678,11 @@ pub fn runnables(project: &Path) -> Vec<Runnable> {
             what: format!("{} {}", s.command, s.args.join(" ")),
             path: s.from.display().to_string(),
         });
+    }
+    for (file, _) in injecting(project) {
+        let lines: Vec<String> = crate::invoke::commands_in(&fs::read_to_string(&file).unwrap_or_default()).into_iter().map(|c| c.1).collect();
+        let short = file.strip_prefix(project).unwrap_or(&file).display().to_string();
+        out.push(Runnable { group: "Skill commands".into(), name: short, what: lines.join(" · "), path: file.display().to_string() });
     }
     for e in sorted(&project.join(".lumen/extensions")).into_iter().filter(|e| e.join("extension.toml").exists()) {
         l.extension(&e, Place::Project, false);
@@ -674,5 +763,20 @@ mod tests {
         let p = Path::new("/a/.lumen/automations/g.toml");
         assert_eq!(script_of(p, "./c.sh --x"), Some("/a/.lumen/automations/c.sh".into()));
         assert_eq!(script_of(p, "cargo fmt"), None);
+    }
+
+    #[test]
+    fn commands_are_named_by_their_folders() {
+        let d = std::env::temp_dir().join(format!("lumen-cmds-{}", std::process::id()));
+        fs::create_dir_all(d.join("sub")).unwrap();
+        fs::write(d.join("a.md"), "x").unwrap();
+        fs::write(d.join("sub/x.md"), "x").unwrap();
+        fs::write(d.join("sub/no.txt"), "x").unwrap();
+        let mut out = vec![];
+        md_tree(&d, "", 3, &mut out);
+        assert_eq!(out.into_iter().map(|x| x.1).collect::<Vec<_>>(), ["a", "sub:x"]);
+        assert_eq!(raw("---\nargument-hint: [file] [format]\n---\n", "argument-hint"), "[file] [format]");
+        assert_eq!(raw("---\nargument-hint: \"[n]\"\n---\n", "argument-hint"), "[n]");
+        fs::remove_dir_all(d).unwrap();
     }
 }

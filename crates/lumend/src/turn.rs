@@ -186,7 +186,17 @@ fn start(core: &Arc<Core>, chat: &str, text: &str, mine: bool, stops: u64) -> Re
         automations::fire(core, &project, chat, "prompt.before", "", text, None);
     }
     let conn = connection(core, chat, &project)?;
-    let mut body = if mine { compose(core, chat, &project, text) } else { text.to_owned() };
+    let mut body = match if mine { compose(core, chat, &project, text, stops) } else { Ok(text.to_owned()) } {
+        Ok(body) => body,
+        // A command inside the skill failed: nothing of the message goes out.
+        Err(b) => {
+            if self::stops(core, chat) == stops {
+                core.chat(chat, |c| c.items.push(not_sent(b)));
+                over(core, chat, false);
+            }
+            return Ok(());
+        }
+    };
     if let Some(told) = core.chat(chat, |c| c.told.clone()) {
         body.insert_str(0, &told);
     }
@@ -273,12 +283,12 @@ fn adopt(core: &Arc<Core>, chat: &str, project: &str, sid: String, conn: Conn, r
 }
 
 /// `/skill rest` and `@file` become text the model can use.
-fn compose(core: &Core, chat: &str, project: &str, text: &str) -> String {
+fn compose(core: &Arc<Core>, chat: &str, project: &str, text: &str, stops: u64) -> Result<String, automations::Stop> {
     let mut out = text.to_owned();
     if let Some(rest) = text.strip_prefix('/') {
         let (name, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        if let Some(body) = tools::load_skill(core, chat, name, &format!("You asked with /{name}")) {
-            out = format!("{body}\n\n{}", if tail.trim().is_empty() { "Do what this skill describes." } else { tail.trim() });
+        if let Some(made) = crate::invoke::user(core, chat, name, tail.trim(), stops) {
+            out = made?;
         }
     }
     for w in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
@@ -295,7 +305,7 @@ fn compose(core: &Core, chat: &str, project: &str, text: &str) -> String {
             out += &format!("\n\n<file path=\"{}\">\n{t}\n</file>", rel(project, &p));
         }
     }
-    out
+    Ok(out)
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {

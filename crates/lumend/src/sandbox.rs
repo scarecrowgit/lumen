@@ -92,10 +92,10 @@ fn secrets(dir: &Path, left: &mut u32, out: &mut Vec<PathBuf>) -> Result<()> {
 /// repository, which may itself be the open project.
 pub fn own_places() -> Vec<PathBuf> {
     let c = paths::config();
-    let inside = ["automations", "extensions", "rules", "skills", "settings.toml", "AGENTS.md", "mcp.json"].map(|n| c.join(n));
+    let inside = ["automations", "extensions", "rules", "skills", "commands", "agents", "output-styles", "settings.toml", "AGENTS.md", "mcp.json"].map(|n| c.join(n));
     let claude = paths::claude();
     let mut v: Vec<PathBuf> =
-        [c, claude.join("skills"), claude.join("rules"), claude.join("CLAUDE.md"), claude].into_iter().chain(inside).filter_map(|p| fs::canonicalize(p).ok()).collect();
+        [c, claude.join("skills"), claude.join("commands"), claude.join("agents"), claude.join("output-styles"), claude.join("rules"), claude.join("CLAUDE.md"), claude].into_iter().chain(inside).filter_map(|p| fs::canonicalize(p).ok()).collect();
     v.sort();
     v.dedup();
     v

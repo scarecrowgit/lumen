@@ -25,8 +25,9 @@ pub fn always(lib: &Library) -> BTreeMap<String, String> {
     lib.items.iter().filter(|i| !i.skill && i.active && i.globs.is_empty()).map(|i| (i.path.clone(), text_of(i))).collect()
 }
 
+/// The skills the model is told of.
 fn skills(lib: &Library) -> impl Iterator<Item = &LibItem> {
-    lib.items.iter().filter(|i| i.skill && i.active)
+    lib.items.iter().filter(|i| i.skill && i.active && !i.by_user_only)
 }
 
 fn skill_line(i: &LibItem) -> String {

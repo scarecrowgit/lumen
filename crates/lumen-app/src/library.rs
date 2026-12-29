@@ -131,7 +131,7 @@ impl Shell {
                 let when = if !i.globs.is_empty() {
                     row().gap(px(5.)).flex_wrap().child("For").child(div().mono().child(i.globs.join(", ")))
                 } else {
-                    div().child(if i.skill { "When needed" } else { "Always" })
+                    div().child(loads_when(i))
                 };
                 let id = gpui::SharedString::from(format!("lib-{}", i.path));
                 let selected = self.open_file == i.path;
@@ -148,7 +148,7 @@ impl Shell {
                                 .child(div().small().subtle().truncate().child(i.first.clone()))
                                 .when(!i.note.is_empty(), |d| d.child(div().pt(px(2.)).small().text_color(ink()).child(i.note.clone()))),
                         )
-                        .when(!split, |d| d.child(cell(cols[1].1).child(if i.skill { "Skill" } else { "Instruction" })))
+                        .when(!split, |d| d.child(cell(cols[1].1).child(if i.command { "Command" } else if i.skill { "Skill" } else { "Instruction" })))
                         .child(cell(if split { 32. } else { cols[2].1 }).child(when))
                         .when(!split, |d| d.child(cell(cols[3].1).child(div().num().child(approx(i.tokens)))).when(!narrow, |d| d.child(cell(14.).child(ago(i.last_used_ms)))))
                         .child(cell(cols[cols.len() - 1].1).flex().justify_end().child(toggle(gpui::SharedString::from(format!("on-{}", i.path)), on).on_click(cx.listener(move |s, _, _, cx| {
@@ -245,7 +245,7 @@ impl Shell {
         let unreadable = i.as_ref().filter(|i| i.body.is_none()).map(|i| i.error.clone());
         let when = match &i {
             Some(i) if !i.globs.is_empty() => format!("For {}", i.globs.join(", ")),
-            Some(i) if i.skill => "When needed".into(),
+            Some(i) if i.skill => loads_when(i).into(),
             _ => "Always".into(),
         };
         let fact = |k: &'static str, v: String, mono: bool| row().gap(px(12.)).child(div().w(px(64.)).flex_none().small().subtle().child(k)).child(grow().truncate().when(mono, |d| d.mono()).small().child(select::text(v)));
@@ -334,6 +334,11 @@ impl Shell {
             })
     }
 
+}
+
+/// When the model gets an item without `paths`.
+fn loads_when(i: &LibItem) -> &'static str {
+    if i.by_user_only { "When you call it" } else if i.skill { "When needed" } else { "Always" }
 }
 
 /// A menu row with an explanation under it.

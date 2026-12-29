@@ -822,21 +822,30 @@ pub fn ask(core: &Arc<Core>, chat: &str, stops: Option<u64>, card: impl FnOnce(u
     a
 }
 
-/// Full text of a skill, noted in the chat's context.
+/// Full text of a skill the model asked for, noted in the chat's context.
 pub fn load_skill(core: &Core, chat: &str, name: &str, why: &str) -> Option<String> {
-    core.with(|st| {
+    let (project, i) = core.with_quiet(|st| {
         let project = st.chats.get(chat)?.project.clone();
-        let i = st.lib(&project).items.into_iter().find(|i| i.skill && i.active && i.name == name)?;
-        let dir = Path::new(&i.path).parent()?.display().to_string();
-        let body = crate::library::front(i.body.as_deref()?).1.to_owned();
-        let c = st.chats.get_mut(chat)?;
+        let i = st.lib(&project).items.into_iter().find(|i| i.skill && i.active && !i.by_user_only && i.name == name)?;
+        Some((project, i))
+    })?;
+    let dir = Path::new(&i.path).parent()?;
+    let body = crate::library::front(i.body.as_deref()?).1;
+    let body = crate::invoke::fill(body, "", dir, &project).0;
+    note_skill(core, chat, &i, &body, why);
+    Some(format!("Skill {name}, from {}:\n{body}", dir.display()))
+}
+
+/// A skill went to the model in full.
+pub fn note_skill(core: &Core, chat: &str, i: &LibItem, body: &str, why: &str) {
+    core.with(|st| {
+        let Some(c) = st.chats.get_mut(chat) else { return };
         c.live.dirty = true;
         if !c.loaded.iter().any(|l| l.path == i.path) {
-            c.loaded.push(Used { name: i.name.clone(), path: i.path.clone(), tokens: tokens(&body), why: why.into() });
+            c.loaded.push(Used { name: i.name.clone(), path: i.path.clone(), tokens: tokens(body), why: why.into() });
         }
         st.used.insert(i.path.clone(), now_ms());
-        Some(format!("Skill {name}, from {dir}:\n{body}"))
-    })
+    });
 }
 
 pub fn add_file(files: &mut Vec<Used>, name: &str, path: &Path, size: u32, why: &str) {

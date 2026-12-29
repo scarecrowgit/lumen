@@ -94,9 +94,9 @@ impl Shell {
         }
         let text = self.composer.read(cx).text();
         if text.starts_with('/') && !text.contains(char::is_whitespace) {
-            let skills = self.s.library.iter().filter(|i| i.skill && i.active).map(|i| Pick {
+            let skills = self.s.library.iter().filter(|i| i.skill && i.active && !i.by_model_only).map(|i| Pick {
                 name: format!("/{}", i.name),
-                about: i.first.clone(),
+                about: if i.hint.is_empty() { i.first.clone() } else { format!("{} · {}", i.hint, i.first) },
                 group: "Skills",
             });
             let own = COMMANDS.iter().map(|c| Pick { name: c.name.into(), about: if c.args.is_empty() { c.about.into() } else { format!("{} · {}", c.args, c.about) }, group: "Commands" });

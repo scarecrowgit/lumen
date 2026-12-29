@@ -418,6 +418,18 @@ pub struct LibItem {
     /// `None` when the file cannot be read; then `error` says why.
     pub body: Option<String>,
     pub error: String,
+    /// A file of `commands/`: a skill that only the user calls.
+    #[serde(default)]
+    pub command: bool,
+    /// The model is not told of it and cannot open it.
+    #[serde(default)]
+    pub by_user_only: bool,
+    /// Not in the `/` menu; `/name` does not open it.
+    #[serde(default)]
+    pub by_model_only: bool,
+    /// What may follow `/name`, as the menu shows it.
+    #[serde(default)]
+    pub hint: String,
     /// The text for the model: without front matter, `@file` lines filled in. For the daemon only.
     #[serde(skip)]
     pub full: String,

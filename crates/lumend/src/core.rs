@@ -772,7 +772,7 @@ impl Core {
                         changed: k.changed.clone(),
                         instructions: own.iter().filter(|i| !i.skill).count(),
                         instruction_name: own.iter().find(|i| !i.skill).map(|i| i.name.clone()).unwrap_or_default(),
-                        skills: own.iter().filter(|i| i.skill).count(),
+                        skills: own.iter().filter(|i| i.skill && !i.command).count(),
                         servers: k.lib.servers.iter().filter(|s| s.from.starts_with(p)).map(|s| s.name.clone()).collect(),
                     })
                 })

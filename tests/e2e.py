@@ -540,7 +540,70 @@ def memory(l):
     turns(l, "and on", id=id); l.send("rewind", session=id, item=row(l, 2), files=False, text="on again"); l.until("sent", lambda s: said(l)[-1] == "on again" and s["session"]["status"] == "idle"); t = got(); assert "question 0" in t and "early" in t and "and on" not in t, t
 
 
-SCENES = [rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
+def plain_folder(l, **files):
+    """A folder of the test's own, and an endpoint that keeps what the model was sent."""
+    from gateway import Gateway, model
+    g = Gateway(list=lambda: [model("m/one")]); p = l.home / "proj"; p.mkdir(parents=True)
+    for path, text in files.items(): put(p, path, text)
+    l.until("a state", lambda s: s["protocol"]); l.send("connect", endpoint=g.url, key="k", use_env=False); l.until("models", lambda s: s["connection"]["models"])
+    l.send("finish_first_run", mode="ask-first"); l.send("open_project", path=str(p)); l.until("the folder", lambda s: s["project"] == str(p) and s["session"])
+    return g, p
+
+
+def put(p, path, text):
+    f = p / path; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text)
+
+
+def of(s, p): return next(x for x in s["projects"] if x["path"] == str(p))
+def sent(g): return "\n".join(f"{m['role']}: {m['content']}" for m in g.asked[-1]["messages"])
+
+
+def say(l, text):
+    """A message in the open chat; waits until the turn is over and returns what it added."""
+    s = l.state["session"]; id, n = s["id"] or None, len(s["items"])
+    l.send("send", session=id, text=text, now=False)
+    return l.until("the turn of " + text[:30], lambda s: s["session"]["id"] and s["session"]["status"] == "idle" and len(s["session"]["items"]) > n + 1 and s["session"]["items"][n:], 40)
+
+
+def skills(l):
+    """Arguments of a skill, commands of their own, !`command` lines, and what the model is told of."""
+    g, p = plain_folder(l, **{
+        ".claude/skills/move/SKILL.md": "---\ndescription: Moves things\nargument-hint: [what] [where]\n---\nMove <$0> to <$ARGUMENTS[1]>, all <$ARGUMENTS>. Price \\$1. In ${CLAUDE_SKILL_DIR}\n",
+        ".claude/skills/secret/SKILL.md": "---\ndescription: HIDDEN-SKILL\ndisable-model-invocation: true\n---\nonly by hand\n",
+        ".claude/skills/back/SKILL.md": "---\ndescription: BACKGROUND-SKILL\nuser-invocable: false\n---\nBACKGROUND-BODY\n",
+        ".claude/commands/sub/hi.md": "---\ndescription: HIDDEN-COMMAND\n---\nGreet $0 from !`cat who.txt`, in ${CLAUDE_PROJECT_DIR}.\n",
+        ".claude/commands/move.md": "SHADOWED\n",
+        ".claude/commands/bad.md": "Broken: !`echo why-it-broke; exit 3`\n",
+        ".claude/commands/push.md": "Push: !`git push`\n",
+        ".claude/commands/net.md": "Net: !`curl -s -m 3 https://example.com >/dev/null && echo ONLINE || echo OFFLINE`\n",
+        "who.txt": "WHO-FILE\n",
+    })
+    s = l.until("asked about", lambda s: of(s, p)["trust"] == "new" and s)
+    assert any(r["group"] == "Skill commands" and "cat who.txt" in r["what"] for r in of(s, p)["runs"]), of(s, p)["runs"]
+    lib = {i["name"]: i for i in s["library"] if i["active"]}
+    assert lib["sub:hi"]["command"] and lib["sub:hi"]["by_user_only"] and lib["move"]["hint"] == "[what] [where]" and not lib["move"]["command"] and lib["back"]["by_model_only"], lib
+    # Before the folder is trusted nothing of it runs, and the message stays at home.
+    new = say(l, "/sub:hi you")
+    assert new[-1]["item"] == "blocked" and "not trusted" in new[-1]["reason"] and not g.asked, new
+    l.send("trust", path=str(p), yes=True); l.until("trusted", lambda s: of(s, p)["trust"] == "trusted")
+    say(l, "/move 'a b' there")
+    t = sent(g); assert "Move <a b> to <there>, all <'a b' there>. Price $1. In " + str(p / ".claude/skills/move") in t and "SHADOWED" not in t, t[-900:]
+    system = g.asked[-1]["messages"][0]["content"]
+    assert "Moves things" in system and "BACKGROUND-SKILL" in system and "HIDDEN" not in system and "sub:hi" not in system, system
+    say(l, "/sub:hi you"); t = sent(g); assert f"Greet you from WHO-FILE, in {p}." in t, t[-600:]
+    say(l, "/secret now please"); t = sent(g); assert "only by hand" in t and t.rstrip().endswith("now please"), t[-300:]
+    say(l, "/back"); assert sent(g).rstrip().endswith("/back"), sent(g)[-300:]
+    say(l, "/net"); assert "Net: OFFLINE" in sent(g), sent(g)[-300:]
+    n = len(g.asked); new = say(l, "/bad")
+    assert new[-1]["item"] == "blocked" and "why-it-broke" in new[-1]["reason"] and "code 3" in new[-1]["reason"] and len(g.asked) == n, new
+    l.send("set_rules", rules=[{"folder": "", "action": "command", "matches": "git push", "decision": "block"}]); l.until("the rule", lambda s: s["rules"])
+    new = say(l, "/push"); assert new[-1]["item"] == "blocked" and "git push" in new[-1]["reason"] and len(g.asked) == n, new
+    # A command that changed since it was trusted does not run.
+    put(p, ".claude/commands/sub/hi.md", "Now !`touch planted`\n"); l.until("noticed", lambda s: of(s, p)["trust"] == "changed", 8)
+    new = say(l, "/sub:hi you"); assert new[-1]["item"] == "blocked" and not (p / "planted").exists(), new
+
+
+SCENES = [(skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
 
 
 def play(scene):
