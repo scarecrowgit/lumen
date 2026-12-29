@@ -93,6 +93,18 @@ fn client(core: Arc<Core>, s: UnixStream) {
             reply(&out, &Frame::History { texts: crate::history::said(&core, project) });
             continue;
         }
+        if matches!(r, Request::Status) {
+            let out = out.clone();
+            std::thread::spawn(move || reply(&out, &Frame::Status { checks: crate::status::checks(&core) }));
+            continue;
+        }
+        if let Request::Export { session, file } = &r {
+            match crate::export::write(&core, session, file) {
+                Ok(name) => reply(&out, &Frame::Told { message: format!("Written to {name}") }),
+                Err(e) => fail(&out, &format!("{e:#}")),
+            }
+            continue;
+        }
         let slow = matches!(r, Request::Connect { .. } | Request::Compact { .. } | Request::Branch { .. } | Request::Rewind { .. } | Request::UndoRewind { .. } | Request::RestartServer { .. });
         let go = move || {
             if let Err(e) = handle(&core, &view, r) {
@@ -338,7 +350,7 @@ fn handle(core: &Arc<Core>, view: &Mutex<View>, r: Request) -> Result<()> {
         Request::UndoFile { session, path } => core.undo(&session, Some(&path)),
         Request::UndoTurn { session } => core.undo(&session, None),
         // Answered before it gets here.
-        Request::Search { .. } | Request::History { .. } => Ok(()),
+        Request::Search { .. } | Request::History { .. } | Request::Status | Request::Export { .. } => Ok(()),
         Request::ManageChat { session, change } => manage::change(core, &session, change),
         Request::Toggle { key, on } => core.toggle(&key, on),
         Request::ApproveExtension { path } => core.approve_extension(&path),

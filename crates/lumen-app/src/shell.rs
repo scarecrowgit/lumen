@@ -31,6 +31,8 @@ pub enum Page {
     Settings,
     /// Keys and commands.
     Help,
+    /// What `lumen doctor` says.
+    Status,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +105,9 @@ pub struct Shell {
     /// Going back through earlier messages, and what waits for them.
     pub recall: Option<crate::history::Recall>,
     pub recall_wait: Option<crate::history::Wait>,
+    pub checks: Vec<Check>,
+    /// Words about something that was done, above the message field.
+    pub notice: String,
     pub earlier: Vec<String>,
     pub open_earlier: bool,
     /// The first of two presses of Escape in an empty field.
@@ -234,6 +239,8 @@ impl Shell {
             command_kind: Default::default(),
             recall: None,
             recall_wait: None,
+            checks: vec![],
+            notice: String::new(),
             earlier: vec![],
             open_earlier: false,
             escaped: None,
@@ -339,11 +346,14 @@ impl Shell {
             Some(Frame::Error { message }) => self.error = message,
             Some(Frame::Found { query, hits }) => self.found = (query, hits),
             Some(Frame::History { texts }) => self.history(texts, cx),
+            Some(Frame::Status { checks }) => self.checks = checks,
+            Some(Frame::Told { message }) => self.notice = message,
             Some(Frame::State { state }) => {
                 self.linked = true;
                 if state.session.as_ref().map(|s| &s.id) != self.s.session.as_ref().map(|s| &s.id) {
                     (self.turn, self.change) = (0, 0);
                     self.lit = None;
+                    self.notice.clear();
                     self.born.clear();
                     select::clear();
                 }
@@ -642,7 +652,7 @@ impl Shell {
         if self.deleting.take().is_some() || self.command.take().is_some() || std::mem::replace(&mut self.menu, Menu::None) != Menu::None || self.naming.take().is_some() {
         } else if !self.error.is_empty() {
             self.error.clear();
-        } else if self.page == Page::Help {
+        } else if matches!(self.page, Page::Help | Page::Status) {
             self.page = Page::Chat;
         } else if self.page == Page::Chat && self.panel != Panel::None {
             self.panel = Panel::None;
@@ -775,6 +785,7 @@ impl Render for Shell {
             Page::Extension => self.extension_page(cx).into_any_element(),
             Page::Settings => self.settings(cx).into_any_element(),
             Page::Help => self.help().into_any_element(),
+            Page::Status => self.status().into_any_element(),
         };
         // Another page, automation or extension comes in; the chat moves its own parts.
         let place = match self.page {

@@ -106,6 +106,13 @@ impl Place {
         Ok((dir, name))
     }
 
+    /// A new file only: what is there already stays.
+    pub fn create(&self, data: &[u8]) -> io::Result<()> {
+        let (dir, _) = self.parent()?;
+        let name = Path::new(self.rel.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?);
+        at(Some(&dir), name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL, 0o644)?.write_all(data)
+    }
+
     /// Whole or not at all: a new file with a name nobody can guess, then a rename.
     pub fn write(&self, data: &[u8]) -> io::Result<()> {
         let mode = self.open().and_then(|f| f.metadata()).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644);

@@ -114,7 +114,19 @@ impl Shell {
             let mine = |name: &str| self.s.library.iter().any(|i| i.skill && i.active && !i.by_model_only && name[1..] == i.name);
             let own = COMMANDS.iter().filter(move |c| !mine(c.name)).map(|c| Pick { name: c.name.into(), about: if c.args.is_empty() { c.about.into() } else { format!("{} · {}", c.args, c.about) }, group: "Commands" });
             let q = text[1..].to_lowercase();
-            return skills.chain(own).filter(|p| p.name.to_lowercase().contains(&q)).take(40).collect();
+            let mut v: Vec<Pick> = skills.chain(own).filter(|p| p.name.to_lowercase().contains(&q)).collect();
+            // The one typed in full comes first: Enter means it.
+            v.sort_by_key(|p| p.name[1..].to_lowercase() != q);
+            v.truncate(40);
+            return v;
+        }
+        if let Some((name, typed)) = text.split_once(' ')
+            && !typed.contains('\n')
+            && let Some((group, values)) = self.values(name)
+        {
+            let q = typed.trim().to_lowercase();
+            let fits = |v: &(String, String)| v.0.to_lowercase().contains(&q) || v.1.to_lowercase().contains(&q);
+            return values.into_iter().filter(fits).map(|(value, about)| Pick { name: format!("{name} {value}"), about, group }).collect();
         }
         let last = text.rsplit(char::is_whitespace).next().unwrap_or("");
         if let Some(q) = last.strip_prefix('@') {
@@ -145,6 +157,7 @@ impl Shell {
                     return self.go(Page::Help, cx);
                 }
                 (self.lit, self.escaped) = (None, None);
+                self.notice.clear();
                 self.picked = 0;
                 self.menu = Menu::None;
                 self.composer.update(cx, |c, _| c.menu = n > 0);
@@ -190,6 +203,14 @@ impl Shell {
         let Some(p) = self.picks(cx).into_iter().nth(i) else { return };
         let text = self.composer.read(cx).text().to_owned();
         // One that needs words after it waits for them in the field.
+        // A value of a command: run it.
+        if p.name.starts_with('/') && let Some((c, args)) = commands::parse(&p.name).filter(|(_, a)| !a.is_empty()) {
+            self.composer.update(cx, |c, cx| {
+                c.menu = false;
+                c.set_text("", cx)
+            });
+            return self.own_command(c.name, args, window, cx);
+        }
         let new = if commands::parse(&p.name).is_some_and(|(c, _)| c.args.starts_with('<')) {
             format!("{} ", p.name)
         } else if p.group == "Commands" {
@@ -677,6 +698,10 @@ impl Shell {
                     .child(quiet_icon(("next-drop", n), "close", "Remove", group).on_click(cx.listener(move |s, _, _, _| { s.unqueue(n); }))),
             );
         }
+        if !self.notice.is_empty() {
+            any = true;
+            above = above.child(row().px(px(4.)).small().muted().child(select::text(self.notice.clone())));
+        }
         if self.meta(&s.id).is_some_and(|m| m.archived) {
             any = true;
             let session = s.id.clone();
@@ -747,7 +772,8 @@ impl Shell {
                     group = p.group;
                     m = m.child(div().px(px(10.)).pt(px(8.)).pb(px(4.)).child(label(group)));
                 }
-                let file = p.group.is_empty();
+                // Files and the values of a command take the whole row.
+                let file = p.group.is_empty() || p.name.contains(' ');
                 m = m.child(
                     item(("pick", i), i == self.picked)
                         .child(div().mono().truncate().map(|d| if file { d.flex_1().min_w_0() } else { d.w(px(196.)).flex_none() }).child(p.name))

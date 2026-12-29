@@ -985,7 +985,7 @@ def suggestion(l):
 
 
 SCENES = [suggestion, unqueue, (spent, {"REAL": "1"}), loop, goal, goal_wait, btw_busy, (btw, {"REAL": "1"}), (bang, {"REAL": "1"}), question, plan_mode, (plan_words, {"REAL": "1"}), (built_in, {"REAL": "1"}), (events, {"REAL": "1"}), (mcp_http, {"REAL": "1", "FAR_TOKEN": "t0ken", "ANTHROPIC_AUTH_TOKEN": "KEY-OF-THE-USER"}), (memory_files, {"REAL": "1"}), (styles, {"REAL": "1"}), (subagents, {"REAL": "1"}), (skills, {"REAL": "1"}), rewind, (memory, {"REAL": "1"}), endpoints, broken_servers, models, attacks, stop_early, fix, deny_and_secrets, network, (late_answer, {"LUMEN_PATIENCE_MS": "2500"}), stop, restart, guards, by_hand, branch]
-SCENES += [chats, search]
+SCENES += [chats, search, export]
 def meta(l, id): return next((c for c in l.state["sessions"] if c["id"] == id), None)
 
 
@@ -1033,6 +1033,20 @@ def search(l):
         while True: seen.append(json.loads(f.readline())["frame"])
     except (OSError, ValueError): pass
     assert seen and set(seen) == {"state"}, seen
+
+
+def export(l):
+    """A chat into a new file of the project and nowhere else; what was said before; the checks."""
+    l.ready(); id = turns(l, "hello one", "hello two")
+    out = lambda name: l.asked("export", "told", session=id, file=name)
+    assert out("notes/talk")["message"] == "Written to notes/talk.md"
+    f = l.project / "notes/talk.md"; t = f.read_text(); assert t.startswith("# hello one\n\n## You\n\nhello one\n") and "hello two" in t and "## Answer" in t, t
+    for name, words in ("notes/talk.md", "already exists"), ("app/api.py", "already exists"), ("../out.md", "new file"), (".lumen/x.md", "new file"), ("/tmp/x.md", "new file"):
+        was = (l.project / "app/api.py").read_text(); l.errors.clear(); l.send("export", session=id, file=name); l.told(words); assert (l.project / "app/api.py").read_text() == was
+    assert not (l.project.parent / "out.md").exists() and not (l.project / ".lumen/x.md").exists() and f.read_text() == t
+    os.symlink("/tmp", l.project / "away"); l.errors.clear(); l.send("export", session=id, file="away/lumen-export-test.md"); l.told("Cannot write"); assert not Path("/tmp/lumen-export-test.md").exists()
+    assert l.asked("history", "history", project=str(l.project))["texts"] == ["hello one", "hello two"]
+    c = l.asked("status", "status")["checks"]; assert [x["what"] for x in c][:3] == ["jcode", "Sandbox", "Model"] and all(x["ok"] for x in c), c
 
 
 

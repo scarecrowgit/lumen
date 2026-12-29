@@ -1,6 +1,6 @@
 //! The page behind `/help` and `?`: the keys, and the commands of the menu.
 
-use gpui::{IntoElement, ParentElement, Styled, div, px};
+use gpui::{IntoElement, ParentElement, Styled, div, prelude::FluentBuilder, px};
 use lumen_ui::*;
 
 use crate::{
@@ -30,6 +30,15 @@ fn table(title: &'static str, rows: impl Iterator<Item = (String, String)>) -> g
 }
 
 impl Shell {
+    /// `/status`: the checks of `lumen doctor`.
+    pub fn status(&self) -> impl IntoElement {
+        let rows = self.checks.iter().map(|c| {
+            line().child(cell(14.).child(div().text_color(ink()).child(c.what.clone()))).child(cell(10.).child(if c.ok { "OK" } else { "Failed" })).child(cell(76.).child(select::text(c.more.clone())))
+        });
+        let body = col().flex_none().max_w(px(820.)).children(rows);
+        page("status").child(div().title().child(select::text("Status"))).child(body).when(self.checks.is_empty(), |d| d.child(div().muted().child("Looking…")))
+    }
+
     pub fn help(&self) -> impl IntoElement {
         let keys = KEYS.iter().map(|(k, what)| (k.to_string(), what.to_string()));
         let commands = COMMANDS.iter().map(|c| (format!("{} {}", c.name, c.args), c.about.to_owned()));

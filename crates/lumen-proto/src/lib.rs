@@ -7,6 +7,7 @@
 
 pub mod automation;
 pub mod client;
+pub mod export;
 pub mod paths;
 
 use serde::{Deserialize, Serialize};
@@ -720,6 +721,10 @@ pub enum Request {
     Search { text: String },
     /// What the user has said in the chats of a folder. Answered with [`Frame::History`].
     History { project: String },
+    /// What `lumen doctor` checks. Answered with [`Frame::Status`].
+    Status,
+    /// Write a chat as Markdown into a new file of its project. Answered with [`Frame::Told`].
+    Export { session: String, file: String },
     /// Switch an instruction, skill, extension part or server on or off.
     Toggle { key: String, on: bool },
     ApproveExtension { path: String },
@@ -745,6 +750,13 @@ pub enum Answer {
     Deny,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub ok: bool,
+    pub what: String,
+    pub more: String,
+}
+
 /// A line of a chat that holds what was looked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hit {
@@ -764,6 +776,9 @@ pub enum Frame {
     Found { query: String, hits: Vec<Hit> },
     /// Oldest first.
     History { texts: Vec<String> },
+    Status { checks: Vec<Check> },
+    /// What was done, in words.
+    Told { message: String },
     /// The request could not be carried out; plain words for the user.
     Error { message: String },
 }
